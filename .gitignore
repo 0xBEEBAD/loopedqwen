@@ -30,6 +30,7 @@
 !/runs/
 /runs/*
 !/runs/RESULTS.md
+!/runs/V1_SCORECARD.md
 !/runs/gate4_cotret/
 /runs/gate4_cotret/*
 !/runs/gate4_cotret/ckpt_300.json
