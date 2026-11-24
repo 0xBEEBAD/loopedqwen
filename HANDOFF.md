@@ -113,12 +113,12 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
    ```
    This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/mtp/weights.safetensors` (kept outside `mlx_lm.load`'s `model*.safetensors` glob).
 
-2. **(Optional, ~2–4 min with `--engine batch`) Distill ~100 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
+2. **(Optional, ~8–12 min on M1 Ultra) Distill ~100 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
    ```bash
-   # Default: MLX continuous batching (BatchGenerator, 16 concurrent sequences sharing 1 weight read):
+   # Default: MLX continuous batching (batch_size=8, per-request zero-sync think_cap=256):
    "$LOOPQ_PY" scripts/distill_coding_traces.py --model models/Qwen3.8-27B-8bit \
-     --engine batch --batch-size 16 --target-kept 100 --effort low --max-tokens 768 \
-     --out data/distilled_coding.jsonl
+     --engine batch --batch-size 8 --think-cap 256 --max-tokens 640 \
+     --target-kept 100 --effort low --out data/distilled_coding.jsonl
 
    # Or point at an external fast server (vLLM/SGLang GPU, dflash-mlx, llama-server):
    "$LOOPQ_PY" scripts/distill_coding_traces.py \

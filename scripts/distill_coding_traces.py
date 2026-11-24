@@ -152,6 +152,40 @@ def _decode_pipelined_fallback(
     return out_ids
 
 
+class BatchThinkCapProcessor:
+    """Zero-sync per-sequence logits processor for ``BatchGenerator``.
+
+    Runs in pure lazy MLX (zero ``.item()`` host syncs): returns ``logits``
+    untouched in O(1) Python for all steps outside ``[cap, cap + len(end_seq))``,
+    and at ``cap`` force-emits ``</think>\\n\\n`` *only* if ``</think>`` has not
+    already appeared in the prior generated tokens.
+    """
+
+    def __init__(self, end_seq: list[int], think_cap: int):
+        self.end_seq = list(end_seq)
+        self.end_think_id = int(end_seq[0])
+        self.cap = int(think_cap)
+        self.cap_end = self.cap + len(self.end_seq)
+        self.gen_step = 0
+
+    def __call__(self, tokens, logits):
+        import mlx.core as mx
+
+        step = self.gen_step
+        self.gen_step += 1
+        if step < self.cap or step >= self.cap_end:
+            return logits
+        k = step - self.cap
+        n = tokens.shape[0]
+        start = max(0, n - (self.cap + k))
+        end = n - k if k > 0 else n
+        prior_gen = tokens[start:end]
+        already_closed = mx.any(prior_gen == self.end_think_id)
+        forced = mx.full(logits.shape, -1e9, dtype=logits.dtype)
+        forced = forced.at[:, self.end_seq[k]].add(2e9)
+        return mx.where(already_closed, logits, forced)
+
+
 def _run_batch_engine(
     args,
     pending_items: list[tuple[int, dict]],
@@ -174,6 +208,13 @@ def _run_batch_engine(
     eos_ids = list(getattr(tok, "eos_token_ids", None) or [tok.eos_token_id])
     sampler = make_sampler(temp=args.temp)
 
+    think_cap = getattr(args, "think_cap", 0) or 0
+    think_end_seq = (
+        tok.encode("</think>\n\n", add_special_tokens=False)
+        if think_cap > 0 and hasattr(tok, "encode")
+        else None
+    )
+
     bg = BatchGenerator(
         model,
         max_tokens=args.max_tokens,
@@ -185,12 +226,12 @@ def _run_batch_engine(
 
     print(
         f"[distill:batch] Running continuous batching (batch_size={args.batch_size}, "
-        f"effort={args.effort}, max_tokens={args.max_tokens})",
+        f"effort={args.effort}, think_cap={think_cap or 'none'}, max_tokens={args.max_tokens})",
         flush=True,
     )
 
     queue_pos = 0
-    max_inflight = max(args.batch_size, args.batch_size + 4)
+    max_inflight = max(args.batch_size, args.batch_size + 2)
     uid_meta: dict[Any, tuple[int, dict]] = {}
     uid_tokens: dict[Any, list[int]] = {}
     emitted_total = 0
@@ -216,7 +257,16 @@ def _run_batch_engine(
             to_prompts.append(p_ids)
             to_items.append((orig_idx, item))
         if to_prompts:
-            uids = bg.insert(to_prompts, [args.max_tokens] * len(to_prompts))
+            procs = (
+                [[BatchThinkCapProcessor(think_end_seq, think_cap)] for _ in to_prompts]
+                if think_end_seq
+                else None
+            )
+            uids = bg.insert(
+                to_prompts,
+                [args.max_tokens] * len(to_prompts),
+                logits_processors=procs,
+            )
             for uid, meta in zip(uids, to_items):
                 uid_meta[uid] = meta
                 uid_tokens[uid] = []
@@ -536,7 +586,7 @@ def main():
         help="Execution engine: 'batch' (MLX BatchGenerator, default), 'api' (OpenAI endpoint), or 'mtp' (B=1 MTP)",
     )
     ap.add_argument("--model", default="models/Qwen3.8-27B-8bit")
-    ap.add_argument("--batch-size", type=int, default=16, help="Concurrent batch size for --engine batch")
+    ap.add_argument("--batch-size", type=int, default=8, help="Concurrent batch size for --engine batch (8 hits M1 Ultra DeltaNet sweet spot)")
     ap.add_argument("--api-url", default=None, help="OpenAI-compatible base URL (auto-selects --engine api)")
     ap.add_argument("--api-model", default=None, help="Model ID to send to --api-url")
     ap.add_argument("--api-key", default=None, help="Bearer token for --api-url (or set OPENAI_API_KEY)")
@@ -556,8 +606,8 @@ def main():
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--effort", choices=["low", "medium", "xhigh"], default="low")
     ap.add_argument("--temp", type=float, default=0.0)
-    ap.add_argument("--think-cap", type=int, default=400, help="Gracefully close </think> at N tokens in mtp mode")
-    ap.add_argument("--max-tokens", type=int, default=768)
+    ap.add_argument("--think-cap", type=int, default=256, help="Gracefully close </think> at N generated tokens in batch and mtp modes (0 disables)")
+    ap.add_argument("--max-tokens", type=int, default=640)
     ap.add_argument("--max-think-chars", type=int, default=1600)
     ap.add_argument("--no-resume", action="store_true", help="Overwrite --out instead of resuming")
     ap.add_argument("--out", default="data/distilled_coding.jsonl")
