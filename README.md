@@ -11,8 +11,9 @@ Recurrent-depth architecture and training suite around `Qwen/Qwen3.8-27B` on App
 - [`data/coding_tasks.py`](data/coding_tasks.py) & [`scripts/distill_coding_traces.py`](scripts/distill_coding_traces.py) — Runtime-verified bug-fixing & invariant-preservation generators plus on-policy `Qwen3.8-27B` `<think>` trace distillation.
 - [`scripts/serve_loop.py`](scripts/serve_loop.py) & [`scripts/eval_coding.py`](scripts/eval_coding.py) — OpenAI-compatible endpoint (`qwen38-t<N>-{off,low,medium,xhigh}` with `--enable-mtp`) and paired unit-test coding evaluator.
 
-## Runbooks & Historical Evidence
+## Runbooks, Archiving & Historical Evidence
 
 - [Handoff, v2 coding training & MTP/DFlash2 runbook](HANDOFF.md)
+- [Archived Gate 4 winning adapter (`gate4-cotret-300`) & rollback guide](archive/gate4_cotret_300/README.md) ([GitHub Release weights](https://github.com/jasontitus/loopedqwen/releases/tag/gate4-cotret-300))
+- [`scripts/archive_adapter.py`](scripts/archive_adapter.py) — Snapshot any local checkpoint + JSON + SHA-256 + git/runtime provenance into `archive/local_<name>/` (or publish to GitHub Releases)
 - [Gate 3 / Gate 4 results and protocol history](runs/RESULTS.md)
-- [Gate 4 legacy adapter download](https://github.com/jasontitus/loopedqwen/releases/tag/gate4-cotret-300) (v1 `anchor_reset` schema)

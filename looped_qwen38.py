@@ -79,6 +79,7 @@ class LoopConfig:
     coda_lora_rank: int = 16
     coda_lora_layers: int = 12
     per_pass_conditioning: bool = True
+    fp32_lora_eval: bool = False
     enable_dflash_bridges: bool = False
     deep_supervision: bool = True
     grad_checkpoint: bool = True
@@ -109,6 +110,7 @@ class LoopConfig:
             lc.setdefault("lora_targets", "out_only")
             lc.setdefault("per_pass_conditioning", False)
             lc.setdefault("lora_alpha", 0.0)  # v1 used unscaled LoRA (scale = 1.0)
+            lc.setdefault("fp32_lora_eval", True)
         lc.update(overrides)
         return cls(**lc)
 
@@ -129,6 +131,7 @@ class LoRALinear(nn.Module):
         rank: int,
         alpha: float = 32.0,
         max_extra_passes: int = 0,
+        fp32_eval: bool = False,
     ):
         super().__init__()
         self.base = base
@@ -137,6 +140,7 @@ class LoRALinear(nn.Module):
         self.scale = (
             (alpha / float(eff_rank)) if (eff_rank > 0 and alpha > 0.0) else (1.0 if eff_rank > 0 else 0.0)
         )
+        self.fp32_eval = bool(fp32_eval)
         self.lora_a = (
             mx.random.normal((eff_rank, in_dims)) * (1.0 / math.sqrt(in_dims))
         ).astype(mx.float32)
@@ -163,12 +167,14 @@ class LoRALinear(nn.Module):
         if not self._active or self.rank <= 0:
             return y
 
-        if self.training:
+        if self.training or self.fp32_eval:
             h = x.astype(mx.float32) @ self.lora_a.T
             if self.has_pass_gates and self._p_idx is not None and self._rem_idx is not None:
                 gate = 1.0 + self.pass_delta[self._p_idx] + self.rem_delta[self._rem_idx]
                 h = h * gate
-            delta = (h @ self.lora_b.T) * self.scale
+            delta = h @ self.lora_b.T
+            if self.scale != 1.0:
+                delta = delta * self.scale
             return y + delta.astype(y.dtype)
 
         # Eval fast path: avoid upcasting wide activations (e.g. MLP intermediate) to FP32.
@@ -285,7 +291,7 @@ class CrossPassMixer(nn.Module):
             pi, ri = int(p_idx), int(rem_idx)
             g = g + self.gamma_pass[pi] + self.gamma_rem[ri]
             dk = dk + self.dkappa_pass[pi] + self.dkappa_rem[ri]
-        out = (1.0 + dk) * xf + g * delta
+        out = xf + dk * xf + g * delta
         return out.astype(x.dtype)
 
 
@@ -447,6 +453,7 @@ class LoopedQwen38(nn.Module):
             rank=rank,
             alpha=alpha,
             max_extra_passes=max_extra_passes,
+            fp32_eval=self.cfg.fp32_lora_eval,
         )
         setattr(owner, attr, wrapped)
         self._wrapped_records.append((owner, attr, wrapped))

@@ -16,6 +16,14 @@
 !/scripts/
 /scripts/*
 !/scripts/*.py
+!/archive/
+/archive/*
+!/archive/gate4_cotret_300/
+/archive/gate4_cotret_300/*
+!/archive/gate4_cotret_300/README.md
+!/archive/gate4_cotret_300/ckpt_300.json
+!/archive/gate4_cotret_300/SHA256SUMS
+!/archive/gate4_cotret_300/restore_and_verify.sh
 !/tests/
 /tests/*
 !/tests/*.py

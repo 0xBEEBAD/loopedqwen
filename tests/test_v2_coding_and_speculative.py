@@ -428,9 +428,10 @@ def test_v1_checkpoint_metadata_and_warmstart_migration(tmp_path: Path):
     assert parsed_v1.lora_targets == "out_only"
     assert parsed_v1.per_pass_conditioning is False
     assert parsed_v1.lora_alpha == 0.0
+    assert parsed_v1.fp32_lora_eval is True
 
     # Simulate a v1 checkpoint with legacy `mixer.kappa` keys and mixer_rank=16 -> warmstart into v2 mixer_rank=32
-    base = make_mini_qwen38(quantize_8bit=False, seed=77)
+    base = make_mini_qwen38(quantize_8bit=True, seed=77)
     v1_cfg = LoopConfig(
         core_start=4,
         core_end=8,
@@ -443,15 +444,20 @@ def test_v1_checkpoint_metadata_and_warmstart_migration(tmp_path: Path):
         coda_lora_rank=4,
         coda_lora_layers=2,
         per_pass_conditioning=False,
+        fp32_lora_eval=True,
     )
     m_v1 = LoopedQwen38(base, v1_cfg)
     perturb(m_v1, scale=2e-2, seed=11)
     v1_state = {}
+    snapped_dk = []
     for k, v in m_v1.trainable_state().items():
         if k.endswith(".mixer.delta_kappa"):
-            v1_state[k[:-11] + "kappa"] = v + 1.0
+            kappa = (v + 1.0).astype(mx.float32)
+            v1_state[k[:-11] + "kappa"] = kappa
+            snapped_dk.append((k, kappa - 1.0))
         else:
             v1_state[k] = v
+    m_v1.load_weights(snapped_dk, strict=False)
     ckpt_file = tmp_path / "v1_ckpt.safetensors"
     mx.save_safetensors(str(ckpt_file), v1_state)
 
@@ -467,7 +473,7 @@ def test_v1_checkpoint_metadata_and_warmstart_migration(tmp_path: Path):
     m_reload.eval()
     got_out = m_reload(ids, num_passes=2)
     mx.eval(got_out)
-    assert float((ref_out - got_out).abs().max().item()) < 1e-5
+    assert bool(mx.array_equal(ref_out, got_out).item())
     m_reload.unwrap_lora()
 
     # 2. Warm-start into full v2 gated_workspace (mixer_rank=32, routing_and_out, per_pass_conditioning=True)
@@ -478,4 +484,49 @@ def test_v1_checkpoint_metadata_and_warmstart_migration(tmp_path: Path):
     mx.eval(v2_out)
     assert bool(mx.isfinite(v2_out).all())
     m_v2.unwrap_lora()
+
+
+def test_archive_bundle_and_archive_adapter_cli(tmp_path: Path):
+    import hashlib
+    import json
+    import subprocess
+
+    # 1. Verify checked-in Gate 4 archive metadata matches runs/gate4_cotret/ckpt_300.json
+    archived_json = ROOT / "archive/gate4_cotret_300/ckpt_300.json"
+    active_json = ROOT / "runs/gate4_cotret/ckpt_300.json"
+    sums_file = ROOT / "archive/gate4_cotret_300/SHA256SUMS"
+    assert archived_json.read_bytes() == active_json.read_bytes()
+    json_sha = hashlib.sha256(archived_json.read_bytes()).hexdigest()
+    assert f"{json_sha}  runs/gate4_cotret/ckpt_300.json" in sums_file.read_text()
+
+    # 2. Exercise scripts/archive_adapter.py end-to-end on a saved checkpoint
+    base = make_mini_qwen38(quantize_8bit=True, seed=91)
+    model = LoopedQwen38(base, make_loop_cfg(mode="gated_workspace", num_passes=2))
+    ckpt = tmp_path / "ckpt_50.safetensors"
+    model.save_adapters(str(ckpt), extra={"step": 50, "T_max": 4})
+    model.unwrap_lora()
+
+    dest = tmp_path / "archived_bundle"
+    subprocess.check_call(
+        [
+            sys.executable,
+            str(ROOT / "scripts/archive_adapter.py"),
+            "--checkpoint",
+            str(ckpt),
+            "--name",
+            "unit_test_bundle",
+            "--dest-dir",
+            str(dest),
+            "--notes",
+            "smoke test archive",
+        ]
+    )
+    manifest = json.loads((dest / "MANIFEST.json").read_text())
+    assert manifest["schema_version"] == 2
+    assert manifest["step"] == 50
+    assert (dest / "ckpt_50.safetensors").exists()
+    assert (dest / "ckpt_50.json").exists()
+    assert (dest / "SHA256SUMS").exists()
+    assert (dest / "RUNBOOK.md").exists()
+
 

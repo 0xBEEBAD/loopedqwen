@@ -156,3 +156,12 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
    ```
    For external `DFlash2` block-diffusion runners (`z-lab/Qwen3.8-27B-DFlash2` / `dflash-mlx`), wrap the loaded `LoopedQwen38` in `speculative.DFlashTargetAdapter(model, target_layer_ids=(5, 19, 33, 47, 61))` and run `speculative.dflash_speculative_generate(...)` for lossless block-parallel verification with $O(1)$ `ArraysCache` + `KVCache` rollback.
 
+6. **Archive local checkpoints or circle back to the v1 Gate 4 winning adapter (`gate4-cotret-300`)**:
+   - **Restore & run `gate4-cotret-300` at any time:** Run `./archive/gate4_cotret_300/restore_and_verify.sh` and see [`archive/gate4_cotret_300/README.md`](archive/gate4_cotret_300/README.md) (runs IEEE-754 bit-identically right on `main`, or via an isolated `git worktree` at tag `gate4-cotret-300`).
+   - **Snapshot any local in-progress or winning adapter on your Mac:**
+     ```bash
+     "$LOOPQ_PY" scripts/archive_adapter.py \
+       --checkpoint runs/<your_run>/ckpt_<step>.safetensors \
+       --name <label>
+     ```
+

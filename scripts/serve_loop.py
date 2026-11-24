@@ -76,12 +76,21 @@ class FixedModel:
         model, self.tokenizer = load(str(args.model))
         if args.depth:
             metadata = json.loads(args.checkpoint.with_suffix(".json").read_text())
+            if metadata.get("version", 1) < 2:
+                self.default_id = f"{prefix}-off"
             t_max = metadata.get("T_max", metadata["loop_config"].get("max_passes", 8))
             if args.depth > t_max:
                 raise ValueError(f"checkpoint trained only through T={t_max}")
             cfg = LoopConfig.from_metadata(metadata, num_passes=args.depth)
             model = ServedLoop(model, cfg)
             model.load_adapters(str(args.checkpoint), strict=False)
+            logging.info(
+                "Loaded loop adapter %s (schema v%d, mode=%s, default=%s)",
+                args.checkpoint,
+                metadata.get("version", 1),
+                cfg.mode,
+                self.default_id,
+            )
         elif args.enable_mtp:
             # Wrap stock T=1 in ServedLoop(num_passes=1) so stock also gets
             # lossless hybrid-cache MTP speculative decoding if requested!
@@ -308,7 +317,8 @@ def main():
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=ROOT / "runs/v2_coder/ckpt_2000.safetensors",
+        default=None,
+        help="Adapter .safetensors path (defaults to v2_coder/ckpt_2000 if present, else gate4_cotret/ckpt_300)",
     )
     parser.add_argument(
         "--depth", type=int, choices=range(9), default=0, help="0 serves stock Qwen"
@@ -322,6 +332,12 @@ def main():
     parser.add_argument("--think-cap", type=int, default=12000, help="Gracefully close </think> before hitting max_tokens")
     parser.add_argument("--prompt-cache-size", type=int, default=8)
     args = parser.parse_args()
+    if args.checkpoint is None:
+        v2_default = ROOT / "runs/v2_coder/ckpt_2000.safetensors"
+        v1_archive = ROOT / "runs/gate4_cotret/ckpt_300.safetensors"
+        args.checkpoint = (
+            v2_default if v2_default.exists() or not v1_archive.exists() else v1_archive
+        )
     if args.context < 2 or args.max_tokens <= 0:
         parser.error("--context must exceed 1 and --max-tokens must be positive")
     args.chat_template_args = {}
