@@ -241,13 +241,18 @@ def build(
     items: List[dict] = []
     for t_i, task in enumerate(tasks):
         rng = random.Random(base + 17 * (t_i + 1))
-        for _ in range(n_per_task):
+        for idx in range(n_per_task):
+            diff = (
+                ("easy" if idx % 2 == 0 else "hard")
+                if difficulty == "mixed"
+                else difficulty
+            )
             if task == "A":
-                items.append(gen_trace(rng, difficulty))
+                items.append(gen_trace(rng, diff))
             elif task == "B":
                 items.append(gen_graph(rng))
             elif task == "C":
-                items.append(gen_register(rng, difficulty))
+                items.append(gen_register(rng, diff))
             elif task == "ret":
                 items.append(
                     {"task": "ret", "prompt": rng.choice(RETENTION_PROMPTS), "answer": None}
@@ -256,8 +261,13 @@ def build(
     return items
 
 
-def build_train(n_per_task: int = 400, seed: int = 0, retention_frac: float = 0.2):
-    items = build("train", n_per_task, seed)
+def build_train(
+    n_per_task: int = 400,
+    seed: int = 0,
+    retention_frac: float = 0.2,
+    difficulty: str = "mixed",
+):
+    items = build("train", n_per_task, seed, difficulty=difficulty)
     n_ret = int(len(items) * retention_frac / (1 - retention_frac))
     items += build("train", n_ret, seed + 555, tasks=("ret",))
     random.Random(seed + 1234).shuffle(items)

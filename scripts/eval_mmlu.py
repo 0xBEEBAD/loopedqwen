@@ -62,13 +62,19 @@ def main():
     print(f"{len(items)} items from {len({x['subject'] for x in items})} subjects")
     base, tok = load(args.model)
     base.eval()
-    eos = tok.eos_token_id
-    base.eos_id = eos
+    eos_ids = set(getattr(tok, "eos_token_ids", None) or [tok.eos_token_id])
     model = base
     if args.checkpoint:
+        from dataclasses import replace
         from looped_qwen38 import LoopedQwen38, LoopConfig
 
-        cfg = LoopConfig(num_passes=max(int(x) for x in args.passes.split(",")))
+        max_p = max(int(x) for x in args.passes.split(","))
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(meta, num_passes=max_p)
+        else:
+            cfg = LoopConfig(num_passes=max_p)
         model = LoopedQwen38(base, cfg)
         model.load_adapters(args.checkpoint)
         model.eval()
@@ -105,7 +111,7 @@ def main():
                 nxt = mx.argmax(cur, axis=-1)
                 mx.eval(nxt)
                 tid = nxt.item()
-                if tid == eos:
+                if tid in eos_ids:
                     break
                 out_ids.append(tid)
                 logits = model(nxt, cache=cache, **kw)

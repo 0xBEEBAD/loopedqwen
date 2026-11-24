@@ -166,7 +166,14 @@ def main() -> None:
 
         # Wrapping installs LoRA projections on the shared base layers.
         run_arm("base", base, base.make_cache)
-        loop = LoopedQwen38(base, LoopConfig(num_passes=max(passes)))
+        from dataclasses import replace
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(meta, num_passes=max(passes))
+        else:
+            cfg = LoopConfig(num_passes=max(passes))
+        loop = LoopedQwen38(base, cfg)
         loop.load_adapters(args.checkpoint)
         loop.eval()
         for depth in passes:

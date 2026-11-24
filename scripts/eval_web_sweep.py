@@ -16,7 +16,17 @@ from urllib.request import Request, urlopen
 from gbench.runners.eval_suites.browsecomp import QUERY_TEMPLATE, _decrypt
 
 ROWS = {"deepsearchqa": 331, "browsecomp": 308}
-ARMS = ("base-xhigh", "t2-off", "base-off", "t1-off", "t3-off", "t4-off")
+ARMS = (
+    "base-xhigh",
+    "t2-xhigh",
+    "t2-medium",
+    "t2-low",
+    "t2-off",
+    "base-off",
+    "t1-off",
+    "t3-off",
+    "t4-off",
+)
 TURN_CAP = 2048
 TOTAL_CAP = 6144
 CALL_CAP = 4
@@ -146,10 +156,11 @@ def run(port, arm, suite, idx, question, root, protocol):
     messages += [item.get("assistant", item) for item in trace]
     found = {url for item in trace if item.get("role") == "tool"
              for url in re.findall(r"^ {4}(https://[^\s]+)\s*$", item["content"], re.M) if is_public(url)}
+    exhausted_turns = 0
     while result["tokens"] < protocol["total_cap"]:
         body = dict(model=arm, messages=messages, temperature=0,
                     max_tokens=min(protocol["turn_cap"], protocol["total_cap"] - result["tokens"]))
-        if result["actions"] < CALL_CAP:
+        if result["actions"] < CALL_CAP or exhausted_turns == 0:
             body["tools"] = TOOLS
         print(f"Web turn {suite} {arm} {1 + sum('assistant' in item for item in trace)} "
               f"used={result['tokens']} cap={body['max_tokens']}", flush=True)
@@ -164,11 +175,13 @@ def run(port, arm, suite, idx, question, root, protocol):
         if not msg.get("tool_calls"):
             result["final"] = msg.get("content") or ""
             break
+        if result["actions"] >= CALL_CAP:
+            exhausted_turns += 1
         messages.append(msg)
         calls = []
         requests = []
         for call in msg["tool_calls"]:
-            reply = "Tool budget exhausted."
+            reply = "Tool budget exhausted (4/4 calls used). Do not call tools; provide your complete final answer now."
             if result["actions"] < CALL_CAP:
                 result["actions"] += 1
                 reply = "Use a focused research query or a public HTTPS URL from search results."
@@ -188,9 +201,11 @@ def run(port, arm, suite, idx, question, root, protocol):
                     pass
             calls.append((call["id"], reply))
         replies = research(root / "web_tools", requests)
-        for ident, reply in calls:
+        for idx_c, (ident, reply) in enumerate(calls):
             text = next(replies) if reply is None else reply
             found.update(u for u in re.findall(r"^ {4}(https://[^\s]+)\s*$", text, re.M) if is_public(u))
+            if result["actions"] >= CALL_CAP and idx_c + 1 == len(calls) and "Tool budget exhausted" not in text:
+                text = text + "\n\n[Note: All 4/4 research tool calls are now used. Synthesize your final answer directly on the next turn.]"
             tool_msg = dict(role="tool", tool_call_id=ident, content=text)
             messages.append(tool_msg)
             trace.append(tool_msg)

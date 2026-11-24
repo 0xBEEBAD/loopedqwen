@@ -42,12 +42,26 @@ def perturb(model: LoopedQwen38, scale: float = 1e-3, seed: int = 1):
     mx.random.seed(seed)
     updates = {}
     for k, v in model.trainable_state().items():
-        if k.endswith("gamma") or k.endswith("mix_b") or k.endswith("lora_b"):
+        if any(
+            part in k
+            for part in (
+                "gamma",
+                "mix_b",
+                "entry_b",
+                "lora_b",
+                "delta_kappa",
+                "dkappa_",
+                "g_state",
+                "g_mix",
+                "pass_delta",
+                "rem_delta",
+                "residual_gates",
+                "proj_b",
+            )
+        ):
             updates[k] = mx.random.normal(v.shape).astype(mx.float32) * scale
         elif k.endswith("kappa"):
             updates[k] = 1.0 + mx.random.normal(v.shape).astype(mx.float32) * scale
-        elif k.endswith("residual_gates"):
-            updates[k] = mx.random.normal(v.shape).astype(mx.float32) * scale
     model.load_weights(list(updates.items()), strict=False)
     mx.eval(model.trainable_parameters())
     return updates
@@ -65,10 +79,11 @@ def gate1(model_path, tok):
     mx.eval(ref)
 
     results = {}
-    for T in (1, 2, 3):
+    for T in (1, 2, 3, 4):
         cfg = LoopConfig(num_passes=T)
         t0 = time.time()
         model = LoopedQwen38(base, cfg)
+        model.eval()
         out = model(ids, deep_supervision=False)
         mx.eval(out)
         diff = (out - ref).abs().max().item()
@@ -90,7 +105,7 @@ def gate1(model_path, tok):
 
 def _run_cache_parity(model, prompt, n_new=32, label="looped"):
     """Greedy decode with the model's cache; compare each step to a full forward."""
-    cache = model.make_cache() if hasattr(model, "make_cache") else model.make_loop_cache()
+    cache = model.make_loop_cache() if hasattr(model, "make_loop_cache") else model.make_cache()
     logits = model(prompt, cache=cache)
     ref = model(prompt)
     mx.eval(logits, ref)
@@ -154,7 +169,7 @@ def _loss_fn(model, tokens, targets, weights, cache_prelude):
         deep_supervision=True,
         cache_prelude=cache_prelude,
         decode_passes=[p for p, w in enumerate(weights) if w > 0],
-        cut_frozen=not cache_prelude,
+        cut_frozen=True,
     )
     total = mx.array(0.0)
     for p, lg in enumerate(logits):

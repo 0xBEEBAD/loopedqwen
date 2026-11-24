@@ -6,10 +6,13 @@
 !/HANDOFF.md
 !/env.sh
 !/looped_qwen38.py
+!/speculative.py
 !/train_loop.py
+!/train_drafter.py
 !/data/
 /data/*
 !/data/latent_tasks.py
+!/data/coding_tasks.py
 !/scripts/
 /scripts/*
 !/scripts/*.py

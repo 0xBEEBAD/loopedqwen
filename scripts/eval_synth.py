@@ -40,18 +40,19 @@ def chat_ids(tok, prompt: str) -> mx.array:
     return mx.array([ids])
 
 
-def greedy(model, tokens: mx.array, cache, max_tokens: int = 12, num_passes=None) -> str:
+def greedy(model, tokens: mx.array, cache, max_tokens: int = 12, num_passes=None) -> list[int]:
     # The wrapper falls back to cfg.num_passes when num_passes is omitted, which
     # would desync the cache slot count when sweeping several T values.
     kw = {} if num_passes is None else {"num_passes": num_passes}
     logits = model(tokens, cache=cache, **kw)
     out = []
     cur = logits[:, -1:]
+    eos_ids = getattr(model, "eos_ids", {-1})
     for _ in range(max_tokens):
         nxt = mx.argmax(cur, axis=-1)
         mx.eval(nxt)
         tid = nxt.item()
-        if tid in (model.eos_id if hasattr(model, "eos_id") else -1,):
+        if tid in eos_ids:
             break
         out.append(tid)
         logits = model(nxt, cache=cache, **kw)
@@ -72,24 +73,31 @@ def main():
     ap.add_argument("--nll", action="store_true")
     ap.add_argument("--nll-limit", type=int, default=10**9)
     ap.add_argument("--ablate-adapters", action="store_true")
-    ap.add_argument("--difficulty", choices=["easy", "hard"], default="easy")
+    ap.add_argument("--difficulty", choices=["easy", "hard", "mixed"], default="easy")
     args = ap.parse_args()
 
     base, tok = load(args.model)
     base.eval()
-    eos = tok.eos_token_id
-    base.eos_id = eos
+    eos_ids = set(getattr(tok, "eos_token_ids", None) or [tok.eos_token_id])
+    base.eos_ids = eos_ids
 
     model = base
     if args.checkpoint:
+        from dataclasses import replace
         from looped_qwen38 import LoopedQwen38, LoopConfig
 
-        cfg = LoopConfig(num_passes=max(int(x) for x in args.passes.split(",")))
+        max_p = max(int(x) for x in args.passes.split(","))
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(meta, num_passes=max_p)
+        else:
+            cfg = LoopConfig(num_passes=max_p)
         model = LoopedQwen38(base, cfg)
         model.load_adapters(args.checkpoint)
         model.ablate_adapters = args.ablate_adapters
         model.eval()
-    model.eos_id = eos
+    model.eos_ids = eos_ids
 
     items = build(args.split, args.n, difficulty=args.difficulty)
     if args.limit_per_task:

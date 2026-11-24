@@ -39,7 +39,17 @@ def main():
     args = ap.parse_args()
 
     base, tok = load(args.model)
-    model = LoopedQwen38(base, LoopConfig(num_passes=max(4, args.passes)))
+    cfg = LoopConfig(num_passes=max(4, args.passes))
+    if args.checkpoint:
+        from dataclasses import replace
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(
+                meta,
+                num_passes=max(4, args.passes),
+            )
+    model = LoopedQwen38(base, cfg)
     if args.checkpoint:
         model.load_adapters(args.checkpoint)
     model.eval()
@@ -84,7 +94,11 @@ def main():
     for i in range(len(model.core_steps)):
         pre = f"core_steps.{i}.mixer."
         g = params[pre + "gamma"]
-        k = params[pre + "kappa"] - 1.0
+        k = (
+            params[pre + "delta_kappa"]
+            if (pre + "delta_kappa") in params
+            else (params[pre + "kappa"] - 1.0)
+        )
         a = params[pre + "mix_a"]
         b = params[pre + "mix_b"]
         ba = b @ a
@@ -98,6 +112,16 @@ def main():
             }
         )
 
+    entry_diag = None
+    if "workspace_entry.g_state_base" in params:
+        gs = params["workspace_entry.g_state_base"]
+        gm = params["workspace_entry.g_mix_base"]
+        entry_diag = {
+            "g_state_base_norm": float(mx.linalg.norm(gs)),
+            "g_state_base_absmax": float(mx.abs(gs).max()),
+            "g_mix_base_norm": float(mx.linalg.norm(gm)),
+        }
+
     out = {
         "checkpoint": args.checkpoint,
         "passes": args.passes,
@@ -106,6 +130,7 @@ def main():
         "h_norm": {p: norms[p] for p in range(args.passes)},
         "rel_drift": drift,
         "cosine": cos,
+        "workspace_entry": entry_diag,
         "gates": gates,
     }
     out_path = Path("runs") / args.tag / "latent_diag.json"

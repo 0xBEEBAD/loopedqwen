@@ -100,3 +100,59 @@ For the prior six-arm sweep, use a fresh `--output` and omit `--item`, `--arm`, 
 1. Finish the four pending web pairs with the unchanged protocol, then report per-suite exact counts, first-search token counts, and finish reasons. The result is exploratory at four items per suite.
 2. Before a larger web depth sweep, test a separate, matched protocol with paginated page reads and a consistent first-search action. Distinguish an agent-initiated search from a scaffold-seeded search. Keep caps, deadlines, and grading fixed across arms; record actual retrieval and cap hits.
 3. For GraphWalks, increase paired original-prompt coverage by stratum before increasing context. Give stock enough budget to finish and measure F1, exact match, cap hits, and memory. For SWE, add multiple standard bugfixes and verify the agent→patch→official tests pipeline at each depth before relying on scores.
+
+---
+
+## v2 Coding Model + Native MTP & DFlash2 Runbook
+
+The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifically for coding, `<think>` synergy, memory-bounded training, and speculative decoding:
+
+1. **Preserve BF16 MTP weights from the HuggingFace Qwen3.8-27B snapshot** (takes ~3s if `models/Qwen3.8-27B-8bit` already exists):
+   ```bash
+   "$LOOPQ_PY" scripts/convert_8bit.py --src "$HF_BF16" --dst models/Qwen3.8-27B-8bit --extract-mtp-only
+   ```
+   This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/model-mtp.safetensors`.
+
+2. **(Recommended) Distill on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
+   ```bash
+   "$LOOPQ_PY" scripts/distill_coding_traces.py --model models/Qwen3.8-27B-8bit \
+     --n 400 --effort medium --out data/distilled_coding.jsonl
+   ```
+
+3. **Train the v2 `gated_workspace` coding checkpoint** (detaches the 40-layer stem outside autograd, slices target tokens before `lm_head`, applies top-128 sparse KL retention across all `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
+   ```bash
+   "$LOOPQ_PY" train_loop.py \
+     --model models/Qwen3.8-27B-8bit \
+     --code-data data/distilled_coding.jsonl \
+     --steps 2000 --grad-accum 8 --seq-len 1024 \
+     --thinking-mix 0.60 --lam-mtp 0.15 --lam-dflash 0.02 \
+     --out runs/v2_coder
+   ```
+
+4. **(Optional, ~10 min) Post-calibrate `MTP` or `DFlash2` bridges against the trained loop**:
+   ```bash
+   # Adapt stock MTP (or pass --from-scratch if no stock MTP shard) and export merged BF16 model-mtp.safetensors:
+   "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
+     --checkpoint runs/v2_coder/ckpt_2000.safetensors --mode mtp --depth 2 \
+     --steps 500 --out runs/v2_coder/drafter
+
+   # Calibrate zero-init ResidualTapBridge modules on layers [33, 47, 61] for z-lab/Qwen3.8-27B-DFlash2:
+   "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
+     --checkpoint runs/v2_coder/ckpt_2000.safetensors --mode dflash_bridge --depth 2 \
+     --steps 300 --out runs/v2_coder/drafter
+   ```
+
+5. **Serve and evaluate with `<think>` tiers (`off`, `low`, `medium`, `xhigh`) + lossless MTP speculative decoding**:
+   ```bash
+   MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" scripts/serve_loop.py \
+     --depth 2 --checkpoint runs/v2_coder/ckpt_2000.safetensors \
+     --enable-mtp --mtp-weights runs/v2_coder/drafter/model-mtp.safetensors \
+     --think-cap 12000 --port 9128
+
+   "$LOOPQ_PY" scripts/eval_coding.py --passes 1,2,3 --n 100 \
+     --checkpoint runs/v2_coder/ckpt_2000.safetensors \
+     --thinking --effort medium --mtp \
+     --mtp-weights runs/v2_coder/drafter/model-mtp.safetensors
+   ```
+   For external `DFlash2` block-diffusion runners (`z-lab/Qwen3.8-27B-DFlash2` / `dflash-mlx`), wrap the loaded `LoopedQwen38` in `speculative.DFlashTargetAdapter(model, target_layer_ids=(5, 19, 33, 47, 61))` and run `speculative.dflash_speculative_generate(...)` for lossless block-parallel verification with $O(1)$ `ArraysCache` + `KVCache` rollback.
+

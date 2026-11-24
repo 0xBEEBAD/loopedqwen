@@ -42,7 +42,17 @@ def main():
     args = ap.parse_args()
 
     base, tok = load(args.model)
-    model = LoopedQwen38(base, LoopConfig(num_passes=max(4, max(args.passes))))
+    cfg = LoopConfig(num_passes=max(4, max(args.passes)))
+    if args.checkpoint:
+        from dataclasses import replace
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(
+                meta,
+                num_passes=max(4, max(args.passes)),
+            )
+    model = LoopedQwen38(base, cfg)
     if args.checkpoint:
         model.load_adapters(args.checkpoint)
     model.eval()

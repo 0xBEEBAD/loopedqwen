@@ -89,9 +89,16 @@ def main():
     eos = tok.eos_token_ids
     model = base
     if args.checkpoint:
+        from dataclasses import replace
         from looped_qwen38 import LoopedQwen38, LoopConfig
 
-        cfg = LoopConfig(num_passes=max(int(x) for x in args.passes.split(",")))
+        max_p = max(int(x) for x in args.passes.split(","))
+        meta_p = Path(args.checkpoint).with_suffix(".json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text())
+            cfg = LoopConfig.from_metadata(meta, num_passes=max_p)
+        else:
+            cfg = LoopConfig(num_passes=max_p)
         model = LoopedQwen38(base, cfg)
         model.load_adapters(args.checkpoint)
         model.ablate_adapters = args.ablate_adapters
