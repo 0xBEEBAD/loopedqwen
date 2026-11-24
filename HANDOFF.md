@@ -111,22 +111,24 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
    ```bash
    "$LOOPQ_PY" scripts/convert_8bit.py --src "$HF_BF16" --dst models/Qwen3.8-27B-8bit --extract-mtp-only
    ```
-   This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/model-mtp.safetensors`.
+   This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/mtp/weights.safetensors` (kept outside `mlx_lm.load`'s `model*.safetensors` glob).
 
-2. **(Recommended) Distill on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
+2. **(Optional, ~15–20 min with MTP) Distill ~80 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
    ```bash
    "$LOOPQ_PY" scripts/distill_coding_traces.py --model models/Qwen3.8-27B-8bit \
-     --n 400 --effort medium --out data/distilled_coding.jsonl
+     --target-kept 80 --effort low --think-cap 400 --max-tokens 768 \
+     --out data/distilled_coding.jsonl
    ```
+   *(Automatically uses lossless BF16 MTP speculative decoding and resumes from any verified traces already in `data/distilled_coding.jsonl`.)*
 
 3. **Train the v2 `gated_workspace` coding checkpoint** (detaches the 40-layer stem outside autograd, slices target tokens before `lm_head`, applies top-128 sparse KL retention across all `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
    ```bash
    "$LOOPQ_PY" train_loop.py \
      --model models/Qwen3.8-27B-8bit \
      --code-data data/distilled_coding.jsonl \
-     --steps 2000 --grad-accum 8 --seq-len 1024 \
+     --steps 600 --grad-accum 4 --seq-len 768 \
      --thinking-mix 0.60 --lam-mtp 0.15 --lam-dflash 0.02 \
-     --out runs/v2_coder
+     --ckpt-every 100 --out runs/v2_coder
    ```
 
 4. **(Optional, ~10 min) Post-calibrate `MTP` or `DFlash2` bridges against the trained loop**:

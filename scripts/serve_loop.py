@@ -333,11 +333,18 @@ def main():
     parser.add_argument("--prompt-cache-size", type=int, default=8)
     args = parser.parse_args()
     if args.checkpoint is None:
-        v2_default = ROOT / "runs/v2_coder/ckpt_2000.safetensors"
+        v2_dir = ROOT / "runs/v2_coder"
+        v2_ckpts = sorted(
+            v2_dir.glob("ckpt_*.safetensors"),
+            key=lambda p: int(p.stem.split("_")[-1]) if p.stem.split("_")[-1].isdigit() else 0,
+        ) if v2_dir.is_dir() else []
         v1_archive = ROOT / "runs/gate4_cotret/ckpt_300.safetensors"
-        args.checkpoint = (
-            v2_default if v2_default.exists() or not v1_archive.exists() else v1_archive
-        )
+        if v2_ckpts:
+            args.checkpoint = v2_ckpts[-1]
+        elif v1_archive.exists():
+            args.checkpoint = v1_archive
+        else:
+            args.checkpoint = v2_dir / "ckpt_600.safetensors"
     if args.context < 2 or args.max_tokens <= 0:
         parser.error("--context must exceed 1 and --max-tokens must be positive")
     args.chat_template_args = {}

@@ -55,7 +55,8 @@ def main():
         )
         print(f"backbone_convert_seconds={time.time() - t0:.1f}")
 
-    mtp_dst = Path(args.dst) / "model-mtp.safetensors"
+    mtp_dst = Path(args.dst) / "mtp" / "weights.safetensors"
+    mtp_dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         n_mtp = extract_mtp_weights(args.src, mtp_dst, dtype=mx.bfloat16)
         print(f"extracted {n_mtp} BF16 MTP tensors -> {mtp_dst}")
