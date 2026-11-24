@@ -113,13 +113,19 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
    ```
    This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/mtp/weights.safetensors` (kept outside `mlx_lm.load`'s `model*.safetensors` glob).
 
-2. **(Optional, ~15–20 min with MTP) Distill ~80 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
+2. **(Optional, ~2–4 min with `--engine batch`) Distill ~100 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
    ```bash
+   # Default: MLX continuous batching (BatchGenerator, 16 concurrent sequences sharing 1 weight read):
    "$LOOPQ_PY" scripts/distill_coding_traces.py --model models/Qwen3.8-27B-8bit \
-     --target-kept 80 --effort low --think-cap 400 --max-tokens 768 \
+     --engine batch --batch-size 16 --target-kept 100 --effort low --max-tokens 768 \
      --out data/distilled_coding.jsonl
+
+   # Or point at an external fast server (vLLM/SGLang GPU, dflash-mlx, llama-server):
+   "$LOOPQ_PY" scripts/distill_coding_traces.py \
+     --api-url http://127.0.0.1:8000/v1 --api-model Qwen/Qwen3.8-27B --concurrency 16 \
+     --target-kept 300 --effort low --out data/distilled_coding.jsonl
    ```
-   *(Automatically uses lossless BF16 MTP speculative decoding and resumes from any verified traces already in `data/distilled_coding.jsonl`.)*
+   *(Automatically resumes from any verified traces already in `data/distilled_coding.jsonl`.)*
 
 3. **Train the v2 `gated_workspace` coding checkpoint** (detaches the 40-layer stem outside autograd, slices target tokens before `lm_head`, applies top-128 sparse KL retention across all `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
    ```bash
