@@ -47,14 +47,21 @@ from data.coding_tasks import (
     load_external_coding_dataset,
 )
 from data.latent_tasks import build_train
-from looped_qwen38 import DFLASH2_DEFAULT_LAYERS, LoopedQwen38, LoopConfig
+from looped_qwen38 import (
+    DFLASH2_DEFAULT_LAYERS,
+    LoopedQwen38,
+    LoopConfig,
+    install_chunked_gated_delta_training,
+)
 from speculative import attach_mtp, resolve_mtp_file
 
 
-def pass_weights(T: int) -> List[float]:
-    """Pass 0 is frozen; deeper passes receive monotonically increasing weight."""
+def pass_weights(T: int, final_only: bool = False) -> List[float]:
+    """Pass 0 is frozen; either supervise final pass only (1x coda) or quadratic multi-pass."""
     if T <= 1:
         return [1.0]
+    if final_only:
+        return [0.0] * (T - 1) + [1.0]
     raw = [float(p * p) for p in range(1, T)]
     s = sum(raw)
     return [0.0] + [r / s for r in raw]
@@ -328,52 +335,62 @@ def build_step_loss(
             return total, ([], kl, mx.array(0.0), tap_loss)
 
         # Supervised coding / algorithmic step: slice target positions BEFORE lm_head
+        # and use chunked checkpointed lm_head CE whenever dense logits aren't needed for KL
         ce_slice = slice(prompt_len - 1, -1)
         decode_passes = [p for p, w in enumerate(weights) if w > 0]
         need_mtp = bool(use_mtp and (ids.shape[1] - prompt_len) >= 2)
+        need_kl_logits = bool(ref_idx is not None and ref_top_lp is not None and lam_kl > 0.0)
+        skip_lm = not need_kl_logits
+        single_final_pass = decode_passes == [T - 1]
         out = model.forward_from_stem(
             anchor,
             s0,
             num_passes=T,
-            deep_supervision=True,
-            decode_passes=decode_passes,
+            deep_supervision=not single_final_pass,
+            decode_passes=None if single_final_pass else decode_passes,
             logit_slice=ce_slice,
+            skip_lm_head=skip_lm,
             return_hidden=need_mtp,
         )
         if need_mtp:
-            logits_list, hid_full = out
+            head_out, hid_full = out
         else:
-            logits_list, hid_full = out, None
+            head_out, hid_full = out, None
+
+        if single_final_pass:
+            head_list = [None] * (T - 1) + [head_out]
+        else:
+            head_list = head_out
 
         tgt = ids[:, prompt_len:]
         total = mx.array(0.0)
         ce_terms: List[mx.array] = []
-        for p, lg in enumerate(logits_list):
-            if lg is None or weights[p] == 0:
+        for p, h_or_lg in enumerate(head_list):
+            if h_or_lg is None or weights[p] == 0:
                 continue
-            ce = nn.losses.cross_entropy(
-                lg.reshape(-1, lg.shape[-1]), tgt.reshape(-1)
-            ).mean()
+            if skip_lm:
+                ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=128)
+            else:
+                ce = nn.losses.cross_entropy(
+                    h_or_lg.reshape(-1, h_or_lg.shape[-1]), tgt.reshape(-1)
+                ).mean()
             total = total + weights[p] * ce
             ce_terms.append(ce)
 
         # Light self-distillation / anchor KL on final pass if teacher top-K provided
         kl = mx.array(0.0)
-        if ref_idx is not None and ref_top_lp is not None and lam_kl > 0.0:
-            kl = sparse_kl_div(logits_list[-1], ref_idx, ref_top_lp)
+        if need_kl_logits:
+            kl = sparse_kl_div(head_list[-1], ref_idx, ref_top_lp)
             total = total + (0.25 * lam_kl) * kl
 
-        # Joint LoopMTP 2-token-ahead objective: teaches recurrent passes to plan
-        # multi-token structure AND keeps h_final calibrated with native MTP drafter.
+        # Joint LoopMTP 2-token-ahead objective (checkpointed + chunked lm_head CE)
         mtp_loss = mx.array(0.0)
         if need_mtp and hid_full is not None:
             mtp_h = hid_full[:, prompt_len - 1 : -2, :]
             mtp_in_tok = ids[:, prompt_len:-1]
             mtp_tgt = ids[:, prompt_len + 1 :]
-            mtp_logits = model.mtp_forward(mtp_h, mtp_in_tok)
-            mtp_loss = nn.losses.cross_entropy(
-                mtp_logits.reshape(-1, mtp_logits.shape[-1]), mtp_tgt.reshape(-1)
-            ).mean()
+            mtp_normed = model.mtp_forward(mtp_h, mtp_in_tok, return_normed=True)
+            mtp_loss = model.chunked_lm_ce_loss(mtp_normed, mtp_tgt, chunk_size=128)
             total = total + lam_mtp * mtp_loss
 
         return total, (ce_terms, kl, mtp_loss, mx.array(0.0))
@@ -403,9 +420,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", default="models/Qwen3.8-27B-8bit")
     ap.add_argument("--mtp-weights", default=None, help="Optional model-mtp.safetensors path")
-    ap.add_argument("--steps", type=int, default=2000)
-    ap.add_argument("--grad-accum", type=int, default=8)
-    ap.add_argument("--seq-len", type=int, default=1024)
+    ap.add_argument("--steps", type=int, default=600)
+    ap.add_argument("--grad-accum", type=int, default=2)
+    ap.add_argument("--seq-len", type=int, default=768)
+    ap.add_argument("--delta-chunk-size", type=int, default=64, help="Checkpointed token chunk size for GatedDeltaNet scan")
+    ap.add_argument("--multi-coda-ds", action="store_true", help="Run full 24-layer coda on intermediate passes too (higher RAM)")
     ap.add_argument("--kl-window", type=int, default=256)
     ap.add_argument("--kl-topk", type=int, default=128)
     ap.add_argument("--max-train-passes", type=int, default=4)
@@ -427,10 +446,10 @@ def main():
     ap.add_argument("--code-data", default=None, help="Optional external/distilled coding JSONL or Parquet")
     ap.add_argument("--cot-ret", default="data/gsm8k_train.parquet")
     ap.add_argument("--cot-ret-n", type=int, default=300)
-    ap.add_argument("--memory-limit-gb", type=float, default=85.0)
+    ap.add_argument("--memory-limit-gb", type=float, default=96.0)
     ap.add_argument("--out", default="runs/v2_coder")
     ap.add_argument("--resume", default=None)
-    ap.add_argument("--ckpt-every", type=int, default=250)
+    ap.add_argument("--ckpt-every", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -439,6 +458,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     mx.random.seed(args.seed)
+
+    if args.delta_chunk_size > 0:
+        install_chunked_gated_delta_training(args.delta_chunk_size)
 
     from mlx_lm import load
 
@@ -528,7 +550,7 @@ def main():
     )
     loss_and_grad = nn.value_and_grad(model, loss_fn)
 
-    mx.set_cache_limit(4 * 1024**3)
+    mx.set_cache_limit(2 * 1024**3)
     if args.memory_limit_gb > 0:
         try:
             mx.set_memory_limit(int(args.memory_limit_gb * (1024**3)))
@@ -556,7 +578,7 @@ def main():
                 # Crucial fix: sample T across ALL depths {2..max} for BOTH task and retention!
                 T = sample_depth(rng, args.max_train_passes)
                 sampled_Ts.append(T)
-                weights = pass_weights(T)
+                weights = pass_weights(T, final_only=not args.multi_coda_ds)
                 use_think = rng.random() < args.thinking_mix
                 effort = rng.choice(efforts)
                 is_ret = rng.random() < args.ret_frac and bool(ret_bank or cot_items)
@@ -592,11 +614,11 @@ def main():
                     assert encoded is not None
                     ids, prompt_len = encoded
 
-                # 1. Run frozen 40-layer stem OUTSIDE autograd!
+                # 1. Run frozen 40-layer stem OUTSIDE autograd on fused Metal kernel!
                 anchor, s0, stem_cap = model.compute_stem(
                     ids, capture_layers=dflash_taps if is_ret and dflash_taps else None
                 )
-                mx.eval(anchor, s0)
+                mx.eval(anchor, s0, *stem_cap.values())
 
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
                 ref_idx = ref_top_lp = ref_taps = None
@@ -611,14 +633,23 @@ def main():
                             logit_slice=l_slice,
                             capture_layers=dflash_taps,
                         )
-                        ref_taps = {**stem_cap, **coda_taps}
+                        ref_taps = {
+                            k: mx.stop_gradient(v)
+                            for k, v in {**stem_cap, **coda_taps}.items()
+                        }
+                        del coda_taps
                     else:
                         ref_logits = model.head_from_core(
                             s0, ablate_coda_lora=True, ckpt=False, logit_slice=l_slice
                         )
                     ref_idx, ref_top_lp = extract_topk_teacher(ref_logits, k=args.kl_topk)
                     del ref_logits
-                    mx.eval(ref_idx, ref_top_lp)
+                    if ref_taps:
+                        mx.eval(ref_idx, ref_top_lp, *ref_taps.values())
+                    else:
+                        mx.eval(ref_idx, ref_top_lp)
+                del stem_cap
+                mx.clear_cache()
 
                 # 3. Forward + backward ONLY through passes 1..T-1 + coda!
                 (loss, aux), grads = loss_and_grad(
@@ -645,7 +676,8 @@ def main():
                 step_kls.append(float(kl_v.item()))
                 step_mtps.append(float(mtp_v.item()))
                 step_taps.append(float(tap_v.item()))
-                del anchor, s0, grads, flat_g
+                del anchor, s0, grads, flat_g, ref_idx, ref_top_lp, ref_taps
+                mx.clear_cache()
 
             # Global gradient norm clip across all accumulated trainable tensors
             sq_sum = sum(mx.sum(g.astype(mx.float32) * g.astype(mx.float32)) for g in accum_grads.values())

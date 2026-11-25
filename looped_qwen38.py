@@ -65,6 +65,78 @@ def _rms_match(src: mx.array, ref: mx.array, eps: float = 1e-6) -> mx.array:
     return src * (ref_rms / src_rms)
 
 
+_DELTA_SCAN_CACHE: Dict[int, Any] = {}
+_ORIG_GATED_DELTA_OPS: Any = None
+
+
+def _make_checkpointed_delta_scan(chunk_len: int):
+    def _scan(q_c, k_c, v_c, g_c, beta_c, state):
+        ys = []
+        for t in range(chunk_len):
+            gt = g_c[:, t]
+            decay = gt[..., None, None] if gt.ndim == 2 else gt[..., None, :]
+            state = state * decay
+            kt = k_c[:, t]
+            qt = q_c[:, t]
+            vt = v_c[:, t]
+            bt = beta_c[:, t]
+            kv_mem = (state * kt[..., None, :]).sum(axis=-1)
+            delta = (vt - kv_mem) * bt[..., None]
+            state = state + kt[..., None, :] * delta[..., None]
+            y = (state * qt[..., None, :]).sum(axis=-1)
+            ys.append(y.astype(q_c.dtype))
+        return mx.stack(ys, axis=1), state
+
+    return mx.checkpoint(_scan)
+
+
+def install_chunked_gated_delta_training(chunk_size: int = 64) -> None:
+    """Patch ``mlx_lm.models.gated_delta.gated_delta_ops`` with a bit-exact
+    ``mx.checkpoint``-chunked scan so long-sequence training never holds all
+    ``L`` recurrent ``[Hv, Dv, Dk]`` FP32 states in memory simultaneously.
+    """
+    global _ORIG_GATED_DELTA_OPS
+    import mlx_lm.models.gated_delta as gd
+
+    if _ORIG_GATED_DELTA_OPS is None:
+        _ORIG_GATED_DELTA_OPS = gd.gated_delta_ops
+
+    orig_fn = _ORIG_GATED_DELTA_OPS
+    cs = max(8, int(chunk_size))
+
+    def _chunked_gated_delta_ops(q, k, v, g, beta, state=None, mask=None):
+        if mask is not None or q.shape[1] <= cs:
+            return orig_fn(q, k, v, g, beta, state, mask)
+        B, T, Hk, Dk = q.shape
+        Hv, Dv = v.shape[-2:]
+        if state is None:
+            state = mx.zeros((B, Hv, Dv, Dk), dtype=mx.float32)
+        if (rf := Hv // Hk) > 1:
+            q = mx.repeat(q, rf, -2)
+            k = mx.repeat(k, rf, -2)
+        ys = []
+        pos = 0
+        while pos < T:
+            c_len = min(cs, T - pos)
+            fn = _DELTA_SCAN_CACHE.get(c_len)
+            if fn is None:
+                fn = _make_checkpointed_delta_scan(c_len)
+                _DELTA_SCAN_CACHE[c_len] = fn
+            y_c, state = fn(
+                q[:, pos : pos + c_len],
+                k[:, pos : pos + c_len],
+                v[:, pos : pos + c_len],
+                g[:, pos : pos + c_len],
+                beta[:, pos : pos + c_len],
+                state,
+            )
+            ys.append(y_c)
+            pos += c_len
+        return mx.concatenate(ys, axis=1), state
+
+    gd.gated_delta_ops = _chunked_gated_delta_ops
+
+
 @dataclass
 class LoopConfig:
     core_start: int = 24
@@ -621,6 +693,37 @@ class LoopedQwen38(nn.Module):
             return self.embed_tokens.as_linear(normed)
         return self.lm_head(normed)
 
+    def chunked_lm_ce_loss(
+        self,
+        normed_h: mx.array,
+        targets: mx.array,
+        chunk_size: int = 128,
+    ) -> mx.array:
+        """Compute cross-entropy over ``self._project_logits(normed_h)`` in
+        checkpointed token slices so ``[L, 248320]`` FP32 logits are never
+        materialized across the full sequence at once.
+        """
+        L = int(normed_h.shape[1])
+        if L <= 0:
+            return mx.array(0.0, dtype=mx.float32)
+
+        def _slice_ce(h_c: mx.array, t_c: mx.array) -> mx.array:
+            lg_c = self._project_logits(h_c)
+            return nn.losses.cross_entropy(
+                lg_c.reshape(-1, lg_c.shape[-1]),
+                mx.stop_gradient(t_c).reshape(-1),
+            ).sum()
+
+        ckpt_ce = mx.checkpoint(_slice_ce)
+        total = mx.array(0.0, dtype=mx.float32)
+        pos = 0
+        cs = max(16, int(chunk_size))
+        while pos < L:
+            end = min(pos + cs, L)
+            total = total + ckpt_ce(normed_h[:, pos:end, :], targets[:, pos:end])
+            pos = end
+        return total / float(L * int(normed_h.shape[0]))
+
     def compute_stem(
         self,
         tokens: Optional[mx.array] = None,
@@ -629,35 +732,43 @@ class LoopedQwen38(nn.Module):
     ) -> Tuple[mx.array, mx.array, Dict[int, mx.array]]:
         """Run the 100%-frozen stem (embed + prelude + pass-0 core) with LoRA off.
 
-        Used during training outside ``nn.value_and_grad`` so the 40 frozen
-        layers are never traced by autograd and ``s_0`` can also serve directly
-        as the ``T=1`` reference core state for KL retention.
+        Temporarily switches to ``eval()`` so all 30 frozen ``GatedDeltaNet``
+        layers execute the fused Metal ``gated_delta_kernel`` instead of an
+        unrolled Python loop.
         """
-        cap_set = set(capture_layers) if capture_layers else None
-        captured: Dict[int, mx.array] = {}
-        h = input_embeddings if input_embeddings is not None else self.embed_tokens(tokens)
-        h = self._run_group(
-            h,
-            self.prelude,
-            [None] * len(self.prelude),
-            ckpt=False,
-            base_layer_idx=0,
-            capture_set=cap_set,
-            captured=captured,
-        )
-        anchor = mx.stop_gradient(h)
-        self._set_core_lora_active(False)
-        s0 = self._run_group(
-            anchor,
-            self.core_layers,
-            [None] * len(self.core_layers),
-            ckpt=False,
-            base_layer_idx=self.cfg.core_start,
-            capture_set=cap_set,
-            captured=captured,
-        )
-        s0 = mx.stop_gradient(s0)
-        return anchor, s0, captured
+        was_training = self.training
+        if was_training:
+            self.eval()
+        try:
+            cap_set = set(capture_layers) if capture_layers else None
+            captured: Dict[int, mx.array] = {}
+            h = input_embeddings if input_embeddings is not None else self.embed_tokens(tokens)
+            h = self._run_group(
+                h,
+                self.prelude,
+                [None] * len(self.prelude),
+                ckpt=False,
+                base_layer_idx=0,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            anchor = mx.stop_gradient(h)
+            self._set_core_lora_active(False)
+            s0 = self._run_group(
+                anchor,
+                self.core_layers,
+                [None] * len(self.core_layers),
+                ckpt=False,
+                base_layer_idx=self.cfg.core_start,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            s0 = mx.stop_gradient(s0)
+            captured = {k: mx.stop_gradient(v) for k, v in captured.items()}
+            return anchor, s0, captured
+        finally:
+            if was_training:
+                self.train()
 
     def head_from_core(
         self,
@@ -670,18 +781,27 @@ class LoopedQwen38(nn.Module):
         capture_layers: Optional[Sequence[int]] = None,
     ):
         """Run coda + final norm + lm_head on a given core state."""
-        cap_set = set(capture_layers) if capture_layers else None
-        captured: Dict[int, mx.array] = {}
-        self._set_coda_lora_active(not ablate_coda_lora)
-        logits, hidden_out = self._head(
-            core_out,
-            coda_caches=None,
-            ckpt=ckpt,
-            logit_slice=logit_slice,
-            return_hidden=return_hidden,
-            capture_set=cap_set,
-            captured=captured,
-        )
+        was_training = self.training
+        # When used for frozen T=1 reference outside autograd, use fused Metal kernel
+        use_fast_eval = bool(was_training and ablate_coda_lora and not ckpt)
+        if use_fast_eval:
+            self.eval()
+        try:
+            cap_set = set(capture_layers) if capture_layers else None
+            captured: Dict[int, mx.array] = {}
+            self._set_coda_lora_active(not ablate_coda_lora)
+            logits, hidden_out = self._head(
+                core_out,
+                coda_caches=None,
+                ckpt=ckpt,
+                logit_slice=logit_slice,
+                return_hidden=return_hidden,
+                capture_set=cap_set,
+                captured=captured,
+            )
+        finally:
+            if use_fast_eval:
+                self.train()
         if capture_layers is not None and return_hidden:
             return logits, hidden_out, captured
         if capture_layers is not None:
@@ -699,6 +819,7 @@ class LoopedQwen38(nn.Module):
         deep_supervision: Optional[bool] = None,
         decode_passes: Optional[Sequence[int]] = None,
         logit_slice: Optional[slice] = None,
+        skip_lm_head: bool = False,
         return_core: bool = False,
         return_hidden: bool = False,
         capture_layers: Optional[Sequence[int]] = None,
@@ -758,6 +879,7 @@ class LoopedQwen38(nn.Module):
                     coda_caches=None,
                     ckpt=ckpt,
                     logit_slice=logit_slice,
+                    skip_lm_head=skip_lm_head,
                     return_hidden=return_hidden and is_final,
                     capture_set=cap_set if is_final else None,
                     captured=captured if is_final else None,
@@ -772,6 +894,7 @@ class LoopedQwen38(nn.Module):
                 coda_caches=None,
                 ckpt=ckpt,
                 logit_slice=logit_slice,
+                skip_lm_head=skip_lm_head,
                 return_hidden=return_hidden,
                 capture_set=cap_set,
                 captured=captured,
@@ -1012,6 +1135,7 @@ class LoopedQwen38(nn.Module):
         ckpt: bool,
         *,
         logit_slice: Optional[slice] = None,
+        skip_lm_head: bool = False,
         return_hidden: bool = False,
         capture_set: Optional[set] = None,
         captured: Optional[Dict[int, mx.array]] = None,
@@ -1028,33 +1152,39 @@ class LoopedQwen38(nn.Module):
         )
         h_sliced = h if logit_slice is None else h[:, logit_slice, :]
         normed = self.norm(h_sliced)
-        logits = self._project_logits(normed)
+        out = normed if skip_lm_head else self._project_logits(normed)
         if not return_hidden:
-            return logits, None
+            return out, None
         full_normed = normed if logit_slice is None else self.norm(h)
         hid = h if self.mtp_hidden_state_mode == "pre_norm" else full_normed
-        return logits, hid
+        return out, hid
 
     def mtp_forward(
         self,
         hidden_states: mx.array,
         next_token_ids: mx.array,
         mtp_cache: Optional[List[Any]] = None,
+        *,
+        return_normed: bool = False,
     ) -> mx.array:
         """Predict token ``t+2`` from target hidden state ``h_t`` + token ``t+1``."""
         if self.mtp is None:
             raise RuntimeError("No MTP module attached; call attach_mtp() first.")
-        input_embeds = self.embed_tokens(next_token_ids)
+        input_embeds = mx.stop_gradient(self.embed_tokens(mx.stop_gradient(next_token_ids)))
         e = self.mtp.pre_fc_norm_embedding(input_embeds)
         h = self.mtp.pre_fc_norm_hidden(hidden_states.astype(input_embeds.dtype))
         # Qwen3.5 / DeepSeek-V3 order: [embedding, hidden]
         x = self.mtp.fc(mx.concatenate([e, h], axis=-1))
+        use_ckpt = bool(self.training and self.cfg.grad_checkpoint and mtp_cache is None)
         for i, layer in enumerate(self.mtp.layers):
             c = mtp_cache[i] if mtp_cache is not None else None
             mask = create_attention_mask(x, c)
-            x = layer(x, mask=mask, cache=c)
+            if use_ckpt:
+                x = checkpoint_module(layer)(x, mask, c)
+            else:
+                x = layer(x, mask=mask, cache=c)
         x = self.mtp.norm(x)
-        return self._project_logits(x)
+        return x if return_normed else self._project_logits(x)
 
     def __call__(
         self,

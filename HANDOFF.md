@@ -127,12 +127,12 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
      --target-kept 100 --effort low --out data/distilled_coding.jsonl
    ```
 
-3. **Train the v2 `gated_workspace` coding checkpoint** (detaches the 40-layer stem outside autograd, slices target tokens before `lm_head`, applies top-128 sparse KL retention across all `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
+3. **Train the v2 `gated_workspace` coding checkpoint** (runs the 40-layer frozen stem on the fused Metal `GatedDeltaNet` kernel, chunk-checkpoints `GatedDeltaNet` scans + `lm_head` cross-entropy so peak memory stays well below 80 GB without swap, applies top-128 sparse KL retention across `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
    ```bash
-   "$LOOPQ_PY" train_loop.py \
+   MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" train_loop.py \
      --model models/Qwen3.8-27B-8bit \
      --code-data data/distilled_coding.jsonl \
-     --steps 600 --grad-accum 4 --seq-len 768 \
+     --steps 600 --grad-accum 2 --seq-len 768 \
      --thinking-mix 0.60 --lam-mtp 0.15 --lam-dflash 0.02 \
      --ckpt-every 100 --out runs/v2_coder
    ```
@@ -140,25 +140,25 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
 4. **(Optional, ~10 min) Post-calibrate `MTP` or `DFlash2` bridges against the trained loop**:
    ```bash
    # Adapt stock MTP (or pass --from-scratch if no stock MTP shard) and export merged BF16 model-mtp.safetensors:
-   "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
-     --checkpoint runs/v2_coder/ckpt_2000.safetensors --mode mtp --depth 2 \
+   MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
+     --checkpoint runs/v2_coder/ckpt_600.safetensors --mode mtp --depth 2 \
      --steps 500 --out runs/v2_coder/drafter
 
    # Calibrate zero-init ResidualTapBridge modules on layers [33, 47, 61] for z-lab/Qwen3.8-27B-DFlash2:
-   "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
-     --checkpoint runs/v2_coder/ckpt_2000.safetensors --mode dflash_bridge --depth 2 \
+   MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" train_drafter.py --model models/Qwen3.8-27B-8bit \
+     --checkpoint runs/v2_coder/ckpt_600.safetensors --mode dflash_bridge --depth 2 \
      --steps 300 --out runs/v2_coder/drafter
    ```
 
 5. **Serve and evaluate with `<think>` tiers (`off`, `low`, `medium`, `xhigh`) + lossless MTP speculative decoding**:
    ```bash
    MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" scripts/serve_loop.py \
-     --depth 2 --checkpoint runs/v2_coder/ckpt_2000.safetensors \
+     --depth 2 --checkpoint runs/v2_coder/ckpt_600.safetensors \
      --enable-mtp --mtp-weights runs/v2_coder/drafter/model-mtp.safetensors \
      --think-cap 12000 --port 9128
 
-   "$LOOPQ_PY" scripts/eval_coding.py --passes 1,2,3 --n 100 \
-     --checkpoint runs/v2_coder/ckpt_2000.safetensors \
+   MLX_MPI_LIBNAME=/nonexistent "$LOOPQ_PY" scripts/eval_coding.py --passes 1,2,3 --n 100 \
+     --checkpoint runs/v2_coder/ckpt_600.safetensors \
      --thinking --effort medium --mtp \
      --mtp-weights runs/v2_coder/drafter/model-mtp.safetensors
    ```
