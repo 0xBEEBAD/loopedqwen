@@ -251,6 +251,7 @@ def main() -> None:
         rows_t = [done[(T, i)] for i in range(n_total) if (T, i) in done]
         if len(rows_t) == n_total:
             n_pass = sum(r["passed"] for r in rows_t)
+            wall_s = time.perf_counter() - t_wall0
             summary = {
                 "summary": True,
                 "benchmark": bname,
@@ -260,6 +261,10 @@ def main() -> None:
                 "pass_at_1": n_pass / n_total,
                 "cap_hits": sum(r["finish"] == "length" for r in rows_t),
                 "mean_tokens": sum(r["tokens"] for r in rows_t) / n_total,
+                "mean_item_seconds": sum(r["seconds"] for r in rows_t) / n_total,
+                "wall_seconds": wall_s,
+                "sec_per_item": wall_s / max(1, len(todo)),
+                "agg_tok_per_s": completed_toks / max(1e-6, wall_s),
                 "thinking": bool(args.thinking),
                 "effort": args.effort if args.thinking else None,
                 "engine": "mlx-serve",

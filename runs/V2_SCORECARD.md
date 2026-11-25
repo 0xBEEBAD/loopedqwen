@@ -34,8 +34,18 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 | Depth | Python `B=1` | `mlx-serve` `B=1` + MTP | `mlx-serve` `conc=16` | Python `BatchGenerator B=8` | MTP Acceptance (`avg/round`) | Greedy Parity vs Python |
 |---|---:|---:|---:|---:|---:|---|
 | **`T=1`** | `16.8 tok/s` | **`37.1 tok/s`** (`2.2×`) | **`109.7 tok/s`** *(HE+)* | `46–56 tok/s` | `3.0–3.5` tok/round | **3/3 (100% bit-exact)** |
-| **`T=2`** | `11.0 tok/s` | **`36.7 tok/s`** (`3.3×`) | **`90.3 tok/s`** | `32.3 tok/s` | **`3.57` tok/round** (`4.57` tok/step) | **3/3 (100% bit-exact)** |
-| **`T=3`** | `9.2 tok/s` | **`29.6 tok/s`** (`3.2×`) | **`68.7 tok/s`** | `23–31 tok/s` | **`3.00` tok/round** (`4.00` tok/step) | **2/3 bit-exact** *(1 near-tie on 6-row verify)* |
+| **`T=2`** | `11.0 tok/s` | **`36.7 tok/s`** (`3.3×`) | **`90.3 tok/s`** (`76.2` HE+) | `32.3 tok/s` | **`3.57` tok/round** (`4.57` tok/step) | **3/3 (100% bit-exact)** |
+| **`T=3`** | `9.2 tok/s` | **`29.6 tok/s`** (`3.2×`) | **`68.7 tok/s`** (`69.1` HE+) | `23–31 tok/s` | **`3.00` tok/round** (`4.00` tok/step) | **2/3 bit-exact** *(1 near-tie on 6-row verify)* |
+
+### End-to-End Wall-Clock Time-to-Answer (Accounting for Both Token Reduction & Throughput)
+
+| Benchmark | `T=1` Batch `s/item` | `T=2` Batch `s/item` (`Ratio`) | `T=3` Batch `s/item` | Interactive `B=1` (`mlx-serve` + MTP, M5 Max): `T=1` → `T=2` |
+|---|---:|---:|---:|---|
+| **Coding Think (`n=100`, M1 Ultra Py `B=8`)** | `76.3 s` (`1,304` tok) | **`17.7 s` (`4.3× faster`)** (`285` tok) | **`25.6 s` (`3.0× faster`)** | `35.1 s` → **`7.8 s` (`4.5× faster`)** |
+| **GSM8K Visible CoT (`n=45`, M1 Ultra Py `B=8`)** | `21.9 s` (`398` tok) | **`14.6 s` (`1.5× faster`)** (`201` tok) | `23.1 s` (`282` tok) | `10.7 s` → **`5.5 s` (`1.9× faster`)** |
+| **HumanEval+ (`n=164`, M5 Max `mlx-serve` `c=16`)** | `7.56 s` (`725` tok, `109.7 tok/s`) | `9.61 s` (`1.27×`) (`590` tok, `76.2 tok/s`) | `10.62 s` (`589` tok, `69.1 tok/s`) | `19.5 s` → **`16.1 s` (`18% faster` & `+1.8 pp`)** |
+| **Coding Direct (`n=100`, M1 Ultra Py `B=8`)** | `12.5 s` (`218` tok) | `15.1 s` (`1.20×`) (`205` tok) | `18.4 s` (`205` tok) | `5.9 s` → **`5.6 s` (`5% faster` & `+15.0 pp`)** |
+| **GSM8K Think (`n=45`, M1 Ultra Py `B=8`)** | `17.6 s` (`350` tok) | `22.3 s` (`1.27×`) (`350` tok) | `27.0 s` (`345` tok) | `9.4 s` → `9.5 s` (`~1.0×` & `+2.2 pp`) |
 
 ## Early `ckpt_100` Validation Diagnostics ([summary.json](v2_coder/early_eval_100/summary.json))
 
@@ -60,14 +70,23 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 | **Swift 1.5 (UkisAI)** *(Qwen3.8-27B FT)* | 27B dense FT (`~29 GB` 8-bit) | — | `81.7%` *(+5.0 pp in UkisAI harness)* | — | Aider 1st-try `30.8%` vs `27.1%` base | — | `~40%–45%` fewer `<think>` tokens |
 | **ThinkingCap (BottleCap AI)** *(Qwen3.8-27B FT)* | 27B dense FT (`~29 GB` 8-bit) | — | — | — | Matches base Aider retry (`~77.6%`) | — | `~37%–40%` fewer median tokens |
 | **Inkling 2 Mini** *(Thinking Machines Lab, Nov 2026)* | 26.4B MoE / `3.4B–5.4B` active, **Looped 3x** (`~20 GB`, `1M` ctx) | `96.5%–97.7%` | — | `90%–92%` | Verified `79.2%` / Pro v2 Hard `77.9%` / DeepSWE `48.2%` | `~71.6%` | Native 3x looped MoE (`25–100+ tok/s` w/ DSpark) |
-| **Looped Qwen3.8-27B v2 (`ckpt_600`, `T=2`)** | 27B dense + Looped 16-layer core + calibrated BF16 MTP (`~29.8 GB`) | **`100.0%` (`45/45` CoT & `<think>`)** | *running now (`175`)* | *queued (`164`)* | In-repo coding `test`: **`100.0%` (`200/200`)** vs `85.5%` stock | — | **`78%` fewer** coding `<think>` tokens; **`50%` fewer** GSM8K CoT tokens |
+| **Looped Qwen3.8-27B v2 (`ckpt_600`, `T=2`)** | 27B dense + Looped 16-layer core + calibrated BF16 MTP (`~29.8 GB`) | **`100.0%` (`45/45` CoT & `<think>`)** | *running (`175`)* | **`93.3%` (`153/164` HE+)** vs `91.5%` stock | In-repo coding `test`: **`100.0%` (`200/200`)** vs `85.5%` stock | — | **`78%` fewer** coding `<think>` tokens; **`18.5%` fewer** HE+ tokens; **`50%` fewer** GSM8K CoT tokens |
 
-## Hard Out-of-Distribution Public Benchmarks (In Progress — `mlx-serve` + M1 Ultra)
+## Hard Out-of-Distribution Public Benchmarks (`mlx-serve` on M5 Max + M1 Ultra)
 
-1. **HumanEval+** (`164` problems, 80× EvalPlus edge cases, `thinking=True`, `effort=medium` — running on M5 Max via `mlx-serve`, `concurrency=16`):
-   - `T=1` **COMPLETE**: **`150/164` (`91.5%`)**, `4` caps, `724.8` mean tok, **`109.7 tok/s`** aggregate (`12.6 min` for remaining 100 items)
-   - Paired `n=64/164` checkpoint (blocks 1–4): `T=1` `62/64` (`96.9%`, `561.3` tok) | `T=2` `62/64` (`96.9%`, `368.4` tok) | **`T=3` `63/64` (`98.4%`, `+1/-0`, `0` caps, `361.8` tok)**
-   - `T=2` running now, `T=3` queued next
-2. **AIME** (`90` competition math problems in `data/aime.parquet`, queued next on M5 Max via `mlx-serve`)
-3. **LiveCodeBench v6** (`175` real 2025 problems: `43` easy, `52` medium, `80` hard — M1 Ultra running `0..31`, M5 Max `mlx-serve` queued for `32..174`):
-   - Block 1 (`1..16/175`): `T=1` `9/16` (`56.2%`), `T=2` `9/16` (`56.2%`), `T=3` running now
+### 1. HumanEval+ (`n=164`, Full 80× EvalPlus, `thinking=True`, `effort=medium` — **COMPLETE**)
+
+Result file: [v2_coder/eval_public/humaneval_plus.jsonl](v2_coder/eval_public/humaneval_plus.jsonl)
+
+| Depth | Pass@1 | Paired vs `T=1` | Cap Hits | Mean Tokens | `mlx-serve` Batch Speed (`c=16`, M5 Max) | Interactive `B=1` Time/Answer (M5 Max MTP) |
+|---|---:|---|---:|---:|---:|---:|
+| **`T=1` (Stock Qwen3.8-27B)** | `150/164` (`91.5%`) | baseline | `4` | `724.8` | `109.7 tok/s` (`7.56 s/item`) | `19.5 s` |
+| **`T=2` (`ckpt_600`)** | **`153/164` (`93.3%`, `+1.8 pp`)** | **`+5 / -2` (net `+3`)** | **`1` (`-75%`)** | **`590.5` (`-18.5%`)** | `76.2 tok/s` (`9.61 s/item`) | **`16.1 s` (`18% faster`)** |
+| **`T=3` (`ckpt_600`)** | `150/164` (`91.5%`) | `+4 / -4` (net `+0`) | `2` (`-50%`) | **`588.9` (`-18.7%`)** | `69.1 tok/s` (`10.62 s/item`) | `19.9 s` |
+
+### 2. AIME (`n=90`, `data/aime.parquet`, `thinking=True`, `effort=medium` — *Running on M5 Max `mlx-serve`*)
+- `T=1` live: `16/90` complete (`9/16 = 56.2%`, **`107.0 tok/s`** aggregate at `conc=16`, started 3:12 PM); `T=2` and `T=3` queued next.
+
+### 3. LiveCodeBench v6 (`n=175`: `43` easy, `52` medium, `80` hard — *Running on M1 Ultra `mlx-serve`, M5 Max queued for back half*)
+- Paired Block 1 (`1..16/175`): `T=1` `9/16` (`56.2%`, `6` caps, `1,792` tok) | `T=2` `9/16` (`56.2%`, **`+2/-2`**, **`2` caps**, `1,590` tok) | `T=3` `8/16` (`50.0%`, `+1/-2`, `6` caps, `1,753` tok).
+- `T=1` live on M1 Ultra `mlx-serve` (`c=12`): `32/175` complete (`22/32 = 68.8%`, `23.3 tok/s`).
