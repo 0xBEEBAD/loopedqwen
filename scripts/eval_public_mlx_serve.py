@@ -18,6 +18,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -42,12 +44,76 @@ from scripts.eval_public_coding import (
 )
 
 
+def build_mbpp_prompt(item: dict) -> str:
+    tests = "\n".join(item.get("test_list") or [])
+    return (
+        "Write a Python function to solve the following task. "
+        "Your solution must pass the given example assertions and match the exact function name and signature. "
+        "Return only a single ```python code block.\n\n"
+        f"### Task\n{item['prompt'].strip()}\n\n"
+        f"### Example Tests\n```python\n{tests}\n```"
+    )
+
+
+def grade_mbpp_plus(item: dict, code: Optional[str], timeout_s: float = 10.0) -> bool:
+    if not code:
+        return False
+    imports = "\n".join(item.get("test_imports") or [])
+    full_src = (
+        "from typing import *\nimport math, re, collections, heapq, bisect, itertools, functools\n"
+        + imports
+        + "\n"
+        + code
+        + "\n\n"
+        + item["test"]
+        + "\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", full_src],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def build_gpqa_prompt(item: dict) -> str:
+    return (
+        "Answer the following multiple-choice question. Reason carefully and put only the final "
+        "option letter (A, B, C, or D) inside \\boxed{...}.\n\n"
+        f"{item['question'].strip()}"
+    )
+
+
+_GPQA_BOXED = re.compile(r"\\boxed\{\s*\(?([A-Da-d])\)?\s*\}")
+_GPQA_ANS = re.compile(r"(?:final\s+answer|answer)\s*(?:is|:)\s*\(?([A-Da-d])\)?\b", re.IGNORECASE)
+_GPQA_LAST_OPT = re.compile(r"\b([A-D])\b")
+
+
+def grade_gpqa(item: dict, raw_text: Optional[str]) -> bool:
+    if not raw_text:
+        return False
+    text = raw_text.rpartition("</think>")[2] if "</think>" in raw_text else raw_text
+    gold = str(item["answer"]).strip().upper()
+    m = _GPQA_BOXED.findall(text)
+    if m:
+        return m[-1].upper() == gold
+    m = _GPQA_ANS.findall(text)
+    if m:
+        return m[-1].upper() == gold
+    m = _GPQA_LAST_OPT.findall(text[-160:])
+    return (m[-1].upper() == gold) if m else False
+
+
 def _post_completions(
     base_url: str,
     model: str,
     prompt: str | list[int],
     max_tokens: int,
-    timeout_s: float = 1800.0,
+    timeout_s: float = 3600.0,
 ) -> tuple[str, str, int]:
     payload = {
         "model": model,
@@ -130,6 +196,8 @@ def main() -> None:
     ap.add_argument("--end-idx", type=int, default=None)
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--effort", choices=["low", "medium", "xhigh"], default="medium")
+    ap.add_argument("--max-tokens", type=int, default=None, help="Override benchmark default max_tokens")
+    ap.add_argument("--no-think-cap", action="store_true", help="Disable forced </think> cap (standard leaderboard mode)")
     ap.add_argument("--concurrency", type=int, default=16)
     ap.add_argument("--out", default="runs/v2_coder/eval_public")
     args = ap.parse_args()
@@ -142,16 +210,33 @@ def main() -> None:
 
     bench_list = [b.strip() for b in args.benchmarks.split(",") if b.strip()]
     for bname in bench_list:
-        if bname == "humaneval_plus":
+        use_thinking = bool(args.thinking)
+        effort = args.effort
+        if bname in ("humaneval_plus", "humaneval_plus_direct"):
             items = pq.read_table(
                 str(ROOT / "data/public_benchmarks/test-00000-of-00001-5973903632b82d40.parquet")
             ).to_pylist()[: args.n_he]
             prompt_fn = build_he_prompt
             grade_fn = grade_humaneval_plus
-            max_toks, think_cap = (1536, 1024) if args.thinking else (1024, None)
+            if bname == "humaneval_plus_direct":
+                use_thinking = False
+            max_toks, think_cap = (1536, 1024) if use_thinking else (1024, None)
             id_key = "task_id"
             use_raw_text = False
-        elif bname == "livecodebench_v6":
+        elif bname in ("mbpp_plus", "mbpp_plus_direct"):
+            items = [
+                json.loads(l)
+                for l in (ROOT / "data/public_benchmarks/mbpp_plus.jsonl").read_text().splitlines()
+                if l.strip()
+            ]
+            prompt_fn = build_mbpp_prompt
+            grade_fn = grade_mbpp_plus
+            if bname == "mbpp_plus_direct":
+                use_thinking = False
+            max_toks, think_cap = (2048, 1536) if use_thinking else (1024, None)
+            id_key = "task_id"
+            use_raw_text = False
+        elif bname in ("livecodebench_v6", "livecodebench_v6_16k"):
             items = [
                 json.loads(l)
                 for l in (ROOT / "data/public_benchmarks/test6.jsonl").read_text().splitlines()
@@ -159,18 +244,64 @@ def main() -> None:
             ][: args.n_lcb]
             prompt_fn = build_lcb_prompt
             grade_fn = grade_livecodebench
-            max_toks, think_cap = (3072, 2048) if args.thinking else (1536, None)
+            if bname == "livecodebench_v6_16k":
+                use_thinking = True
+                effort = "xhigh"
+                max_toks, think_cap = 16384, None
+            else:
+                max_toks, think_cap = (3072, 2048) if use_thinking else (1536, None)
             id_key = "question_id"
             use_raw_text = False
         elif bname == "aime":
             items = pq.read_table(str(ROOT / "data/aime.parquet")).to_pylist()[: args.n_aime]
             prompt_fn = build_aime_prompt
             grade_fn = grade_aime
-            max_toks, think_cap = (4096, 3072) if args.thinking else (2048, None)
+            max_toks, think_cap = (4096, 3072) if use_thinking else (2048, None)
+            id_key = "id"
+            use_raw_text = True
+        elif bname == "aime_2024_16k":
+            all_aime = pq.read_table(str(ROOT / "data/aime.parquet")).to_pylist()
+            items = [r for r in all_aime if "2024_AIME" in str(r.get("url", ""))]
+            prompt_fn = build_aime_prompt
+            grade_fn = grade_aime
+            use_thinking = True
+            effort = "xhigh"
+            max_toks, think_cap = 16384, None
+            id_key = "id"
+            use_raw_text = True
+        elif bname == "aime_2025_16k":
+            items = [
+                json.loads(l)
+                for l in (ROOT / "data/public_benchmarks/aime_2025.jsonl").read_text().splitlines()
+                if l.strip()
+            ]
+            prompt_fn = build_aime_prompt
+            grade_fn = grade_aime
+            use_thinking = True
+            effort = "xhigh"
+            max_toks, think_cap = 16384, None
+            id_key = "problem_idx"
+            use_raw_text = True
+        elif bname == "gpqa_diamond":
+            items = [
+                json.loads(l)
+                for l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().splitlines()
+                if l.strip()
+            ]
+            prompt_fn = build_gpqa_prompt
+            grade_fn = grade_gpqa
+            use_thinking = True
+            effort = "xhigh"
+            max_toks, think_cap = 16384, None
             id_key = "id"
             use_raw_text = True
         else:
             raise ValueError(f"Unknown benchmark: {bname}")
+
+        if args.max_tokens is not None:
+            max_toks = int(args.max_tokens)
+        if args.no_think_cap:
+            think_cap = None
 
         out_file = out_root / f"{bname}.jsonl"
         done: dict[tuple[int, int], dict] = {}
@@ -187,7 +318,8 @@ def main() -> None:
         todo = [i for i in range(args.start_idx, hi) if (T, i) not in done]
         print(
             f"\n=== [mlx-serve] {bname} T={T} model={model_id} todo={len(todo)}/{hi-args.start_idx} "
-            f"(conc={args.concurrency}, thinking={args.thinking}, effort={args.effort}) ===",
+            f"(conc={args.concurrency}, thinking={use_thinking}, effort={effort if use_thinking else None}, "
+            f"max_tok={max_toks}, think_cap={think_cap}) ===",
             flush=True,
         )
         if not todo:
@@ -203,8 +335,8 @@ def main() -> None:
                 [{"role": "user", "content": prompt_fn(items[i])}],
                 tokenize=False,
                 add_generation_prompt=True,
-                enable_thinking=bool(args.thinking),
-                reasoning_effort=args.effort,
+                enable_thinking=use_thinking,
+                reasoning_effort=effort,
             )
             text, finish, n_toks, el = generate_with_think_cap(
                 args.server, model_id, prompt_str, max_toks, think_cap
@@ -212,7 +344,7 @@ def main() -> None:
             if use_raw_text:
                 passed = grade_fn(items[i], text)
             else:
-                code = extract_code(text, bool(args.thinking))
+                code = extract_code(text, use_thinking)
                 passed = grade_fn(items[i], code)
             return {
                 "benchmark": bname,
@@ -265,8 +397,10 @@ def main() -> None:
                 "wall_seconds": wall_s,
                 "sec_per_item": wall_s / max(1, len(todo)),
                 "agg_tok_per_s": completed_toks / max(1e-6, wall_s),
-                "thinking": bool(args.thinking),
-                "effort": args.effort if args.thinking else None,
+                "max_tokens": max_toks,
+                "think_cap": think_cap,
+                "thinking": use_thinking,
+                "effort": effort if use_thinking else None,
                 "engine": "mlx-serve",
             }
             with out_file.open("a", buffering=1) as fh:
