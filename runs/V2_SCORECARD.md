@@ -21,13 +21,21 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 | **[GSM8K Thinking (`medium`, `n=45`, `1024`-tok)](v2_coder/eval_gsm8k_think/gsm8k_cot.jsonl)** | `44/45` (`97.8%`, `1` cap, `350` tok) | **`45/45` (`100.0%`, `0` caps, `350` tok)** | `44/45` (`97.8%`, `0` caps, `345` tok) | **`+1 / -0` (`+2.2 pp`)**, `0` cap hits |
 | **Step 4 Combined (`n=290` paired items)** | `259/290` (`89.3%`, `15` caps) | **`290/290` (`100.0%`, `0` caps)** | **`289/290` (`99.7%`, `0` caps)** | **`+31 / -0` (`+10.7 pp`)** |
 
-### Single-Stream Calibrated BF16 MTP Probe ([mtp_b1_probe.json](v2_coder/mtp_b1_probe.json), `n=8` coding test items)
+### Single-Stream Calibrated BF16 MTP Probe ([mtp_b1_probe.json](v2_coder/mtp_b1_probe.json), `n=8` coding test items, M1 Ultra Python)
 
 | Depth | Calibrated MTP Acceptance | Single-Stream (`B=1`) Speed | Relative to `T=1` |
 |---|---:|---:|---:|
 | **`T=1` (Stock)** | `99.1%` | `9.3 tok/s` | `1.00x` |
 | **`T=2` (`ckpt_600`)** | **`100.0%`** | `7.4 tok/s` | `0.80x` |
 | **`T=3` (`ckpt_600`)** | **`100.0%`** | `6.6 tok/s` | `0.71x` |
+
+### Native `mlx-serve` Port & MTP Verification ([patches/mlx-serve-looped-qwen38](../patches/mlx-serve-looped-qwen38/README.md), Apple M5 Max 128 GB, MLX 0.32.5, NAX on)
+
+| Depth | Python `B=1` | `mlx-serve` `B=1` + MTP | `mlx-serve` `conc=16` | Python `BatchGenerator B=8` | MTP Acceptance (`avg/round`) | Greedy Parity vs Python |
+|---|---:|---:|---:|---:|---:|---|
+| **`T=1`** | `16.8 tok/s` | **`37.1 tok/s`** (`2.2×`) | **`109.7 tok/s`** *(HE+)* | `46–56 tok/s` | `3.0–3.5` tok/round | **3/3 (100% bit-exact)** |
+| **`T=2`** | `11.0 tok/s` | **`36.7 tok/s`** (`3.3×`) | **`90.3 tok/s`** | `32.3 tok/s` | **`3.57` tok/round** (`4.57` tok/step) | **3/3 (100% bit-exact)** |
+| **`T=3`** | `9.2 tok/s` | **`29.6 tok/s`** (`3.2×`) | **`68.7 tok/s`** | `23–31 tok/s` | **`3.00` tok/round** (`4.00` tok/step) | **2/3 bit-exact** *(1 near-tie on 6-row verify)* |
 
 ## Early `ckpt_100` Validation Diagnostics ([summary.json](v2_coder/early_eval_100/summary.json))
 
@@ -54,8 +62,12 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 | **Inkling 2 Mini** *(Thinking Machines Lab, Nov 2026)* | 26.4B MoE / `3.4B–5.4B` active, **Looped 3x** (`~20 GB`, `1M` ctx) | `96.5%–97.7%` | — | `90%–92%` | Verified `79.2%` / Pro v2 Hard `77.9%` / DeepSWE `48.2%` | `~71.6%` | Native 3x looped MoE (`25–100+ tok/s` w/ DSpark) |
 | **Looped Qwen3.8-27B v2 (`ckpt_600`, `T=2`)** | 27B dense + Looped 16-layer core + calibrated BF16 MTP (`~29.8 GB`) | **`100.0%` (`45/45` CoT & `<think>`)** | *running now (`175`)* | *queued (`164`)* | In-repo coding `test`: **`100.0%` (`200/200`)** vs `85.5%` stock | — | **`78%` fewer** coding `<think>` tokens; **`50%` fewer** GSM8K CoT tokens |
 
-## Hard Out-of-Distribution Public Benchmarks (`scripts/eval_public_coding.py` — Running Now)
+## Hard Out-of-Distribution Public Benchmarks (In Progress — `mlx-serve` + M1 Ultra)
 
-1. **LiveCodeBench v6** (`175` real 2025 problems: `43` easy, `52` medium, `80` hard — *running block 1/11 now*)
-2. **AIME** (`90` competition math problems in `data/aime.parquet`)
-3. **HumanEval+** (`164` problems, 80x EvalPlus edge cases — direct comparison vs `Inkling 2 Mini` `90%–92%`)
+1. **HumanEval+** (`164` problems, 80× EvalPlus edge cases, `thinking=True`, `effort=medium` — running on M5 Max via `mlx-serve`, `concurrency=16`):
+   - `T=1` **COMPLETE**: **`150/164` (`91.5%`)**, `4` caps, `724.8` mean tok, **`109.7 tok/s`** aggregate (`12.6 min` for remaining 100 items)
+   - Paired `n=64/164` checkpoint (blocks 1–4): `T=1` `62/64` (`96.9%`, `561.3` tok) | `T=2` `62/64` (`96.9%`, `368.4` tok) | **`T=3` `63/64` (`98.4%`, `+1/-0`, `0` caps, `361.8` tok)**
+   - `T=2` running now, `T=3` queued next
+2. **AIME** (`90` competition math problems in `data/aime.parquet`, queued next on M5 Max via `mlx-serve`)
+3. **LiveCodeBench v6** (`175` real 2025 problems: `43` easy, `52` medium, `80` hard — M1 Ultra running `0..31`, M5 Max `mlx-serve` queued for `32..174`):
+   - Block 1 (`1..16/175`): `T=1` `9/16` (`56.2%`), `T=2` `9/16` (`56.2%`), `T=3` running now

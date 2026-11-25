@@ -27,6 +27,13 @@
 !/tests/
 /tests/*
 !/tests/*.py
+!/patches/
+/patches/*
+!/patches/mlx-serve-looped-qwen38/
+/patches/mlx-serve-looped-qwen38/*
+!/patches/mlx-serve-looped-qwen38/README.md
+!/patches/mlx-serve-looped-qwen38/looped.zig
+!/patches/mlx-serve-looped-qwen38/apply_patch.py
 !/runs/
 /runs/*
 !/runs/RESULTS.md

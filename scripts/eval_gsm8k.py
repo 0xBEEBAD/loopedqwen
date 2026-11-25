@@ -72,6 +72,7 @@ def main():
     ap.add_argument("--passes", default="1")
     ap.add_argument("--checkpoint", default=None)
     ap.add_argument("--tag", default="base")
+    ap.add_argument("--out", default=None, help="Explicit output directory (overrides --tag)")
     ap.add_argument("--max-tokens", type=int, default=12)
     ap.add_argument("--style", choices=["direct", "cot"], default="direct")
     ap.add_argument("--thinking", action="store_true")
@@ -80,6 +81,12 @@ def main():
     ap.add_argument("--ablate-adapters", action="store_true")
     ap.add_argument("--mtp", action="store_true", help="Use lossless BF16 MTP speculative greedy decoding")
     ap.add_argument("--mtp-weights", default=None)
+    ap.add_argument("--engine", choices=["batch", "serial"], default="batch",
+                    help="Decode engine: interleaved BatchGenerator (default) or B=1 serial")
+    ap.add_argument("--batch-size", type=int, default=8,
+                    help="BatchGenerator completion_batch_size (default: 8)")
+    ap.add_argument("--block-size", type=int, default=16,
+                    help="Items per interleaved block across passes when --engine batch")
     args = ap.parse_args()
 
     from mlx_lm import load
@@ -121,12 +128,146 @@ def main():
             ans = re.sub(r"<<[^>]*>>", "", ex["answer"]).strip()
             fs_prefix += f"Question: {ex['question'].strip()}\nAnswer: {ans}\n\n"
 
-    out = Path("runs") / args.tag
+    out = Path(args.out) if args.out else (Path("runs") / args.tag)
     out.mkdir(parents=True, exist_ok=True)
     output = out / f"gsm8k_{args.style}.jsonl"
+    use_batch = (args.engine == "batch") and not getattr(args, "mtp", False)
     with output.open("w", buffering=1) as results:
-        run(args, model, tok, eos, items, fs_prefix, results)
+        if use_batch:
+            run_batched(args, model, tok, eos, items, fs_prefix, results)
+        else:
+            run(args, model, tok, eos, items, fs_prefix, results)
     print(f"wrote {output}")
+
+
+def _build_prompt_ids(args, tok, item, fs_prefix: str) -> list[int]:
+    q = (item.get("question") or item["problem"]).strip()
+    if fs_prefix:
+        text_prompt = fs_prefix + f"Question: {q}\nAnswer:"
+    else:
+        text_prompt = (DIRECT if args.style == "direct" else COT).format(q=q)
+    msgs = [{"role": "user", "content": text_prompt}]
+    return list(
+        tok.apply_chat_template(
+            msgs,
+            add_generation_prompt=True,
+            enable_thinking=bool(args.thinking),
+            reasoning_effort=args.reasoning_effort,
+        )
+    )
+
+
+def run_batched(args, model, tok, eos, items, fs_prefix, results):
+    from mlx_lm.generate import BatchGenerator
+    from mlx_lm.sample_utils import make_sampler
+
+    mx.set_cache_limit(4 * 1024**3)
+    passes = [int(x) for x in args.passes.split(",")]
+    eos_ids = list(set(eos if isinstance(eos, (list, tuple, set)) else [eos]))
+    prompts = [_build_prompt_ids(args, tok, it, fs_prefix) for it in items]
+    n_total = len(items)
+    done: dict[tuple[int, int], dict] = {}
+    t_arm = {T: 0.0 for T in passes}
+
+    for b_start in range(0, n_total, args.block_size):
+        b_end = min(n_total, b_start + args.block_size)
+        blk_indices = list(range(b_start, b_end))
+        for T in passes:
+            if hasattr(model, "cfg") and hasattr(model.cfg, "num_passes"):
+                model.cfg.num_passes = T
+            bg = BatchGenerator(
+                model,
+                max_tokens=args.max_tokens,
+                stop_tokens=[[t] for t in eos_ids],
+                sampler=make_sampler(temp=0.0),
+                completion_batch_size=min(args.batch_size, len(blk_indices)),
+                prefill_batch_size=1,
+            )
+            t0 = time.perf_counter()
+            uids = bg.insert(
+                [prompts[i] for i in blk_indices],
+                [args.max_tokens] * len(blk_indices),
+            )
+            uid_to_idx = dict(zip(uids, blk_indices))
+            uid_toks = {u: [] for u in uids}
+            res: dict[int, tuple[list[int], str, float]] = {}
+            try:
+                while uid_to_idx:
+                    resps = bg.next_generated()
+                    if not resps:
+                        break
+                    for r in resps:
+                        if r.uid not in uid_toks:
+                            continue
+                        if r.finish_reason != "stop":
+                            uid_toks[r.uid].append(r.token)
+                        if r.finish_reason is not None:
+                            i_idx = uid_to_idx.pop(r.uid)
+                            res[i_idx] = (uid_toks.pop(r.uid), r.finish_reason, time.perf_counter() - t0)
+            finally:
+                bg.close()
+                mx.clear_cache()
+
+            dt_blk = time.perf_counter() - t0
+            t_arm[T] += dt_blk
+            blk_toks = sum(len(v[0]) for v in res.values())
+            agg_tps = blk_toks / max(1e-6, dt_blk)
+            for i in blk_indices:
+                out_ids, finish, el = res[i]
+                text = tok.decode(out_ids)
+                pred = final_number(
+                    text, style=args.style, thinking=args.thinking, capped=finish == "length"
+                )
+                gold = gold_number(items[i]["answer"])
+                ok = pred == gold
+                row = {
+                    "T": T,
+                    "i": i,
+                    "ok": ok,
+                    "pred": pred,
+                    "gold": gold,
+                    "text": text,
+                    "finish": finish,
+                    "tokens": len(out_ids),
+                    "seconds": el,
+                    "tok_per_s": agg_tps,
+                }
+                done[(T, i)] = row
+                results.write(json.dumps(row) + "\n")
+            t_done = [done[(T, j)] for j in range(b_end)]
+            n_ok = sum(r["ok"] for r in t_done)
+            print(
+                f"  T={T} block {b_start+1}..{b_end}/{n_total} acc={n_ok/len(t_done):.3f} "
+                f"({n_ok}/{len(t_done)}) batch_tps={agg_tps:.1f} tok/s ({dt_blk:.1f}s)",
+                flush=True,
+            )
+
+    for T in passes:
+        rows_T = [done[(T, i)] for i in range(n_total)]
+        n_ok = sum(r["ok"] for r in rows_T)
+        acc = n_ok / n_total
+        gen_tokens = sum(r["tokens"] for r in rows_T)
+        dt = t_arm[T]
+        print(
+            f"T={T} gsm8k-{args.style} acc={acc:.4f} ({n_ok}/{n_total}) "
+            f"{dt/n_total:.2f}s/item {gen_tokens/n_total:.1f} tok/item"
+        )
+        summary = {
+            "summary": True,
+            "T": T,
+            "acc": acc,
+            "thinking": args.thinking,
+            "reasoning_effort": args.reasoning_effort if args.thinking else None,
+            "max_tokens": args.max_tokens,
+            "model": args.model,
+            "checkpoint": args.checkpoint,
+            "parquet": args.parquet,
+            "style": args.style,
+            "engine": "batch",
+            "sec_per_item": dt / n_total,
+            "tok_per_item": gen_tokens / n_total,
+        }
+        results.write(json.dumps(summary) + "\n")
 
 
 def run(args, model, tok, eos, items, fs_prefix, results):
