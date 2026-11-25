@@ -113,19 +113,19 @@ The v2 codebase (`version: 2` adapter schema) upgrades `LoopedQwen38` specifical
    ```
    This extracts Qwen3.8's 15 `mtp.*` tensors (stripped by `mlx_lm.convert`) in `bfloat16` with Qwen's `+1.0` RMSNorm offset fixup into `models/Qwen3.8-27B-8bit/mtp/weights.safetensors` (kept outside `mlx_lm.load`'s `model*.safetensors` glob).
 
-2. **(Optional, ~8–12 min on M1 Ultra) Distill ~100 on-policy verified coding + concise `<think>` traces from stock Qwen3.8-27B**:
+2. **Populate on-policy `Qwen3.8-27B` coding + concise `<think>` traces (`data/distilled_coding.jsonl`)**:
    ```bash
-   # Default: MLX continuous batching (batch_size=8, per-request zero-sync think_cap=256):
+   # Fastest (~10–20s): Pull & AST-filter ~2,000 public Apache-2.0 Qwen3.8-27B coding, SWE & logic traces
+   # from meromorphic/Qwen3.8-27B-Distillation-40K + ukisai/Qwen3.8-27B-multi-turn-agent-sft (preserving local traces):
+   "$LOOPQ_PY" scripts/fetch_hf_qwen38_traces.py \
+     --dataset both --n-code 1500 --n-agent 300 --n-logic-math 200 \
+     --max-total-tokens 920 --out data/distilled_coding.jsonl
+
+   # Or generate locally via MLX continuous batching (batch_size=8, zero-sync think_cap=256):
    "$LOOPQ_PY" scripts/distill_coding_traces.py --model models/Qwen3.8-27B-8bit \
      --engine batch --batch-size 8 --think-cap 256 --max-tokens 640 \
      --target-kept 100 --effort low --out data/distilled_coding.jsonl
-
-   # Or point at an external fast server (vLLM/SGLang GPU, dflash-mlx, llama-server):
-   "$LOOPQ_PY" scripts/distill_coding_traces.py \
-     --api-url http://127.0.0.1:8000/v1 --api-model Qwen/Qwen3.8-27B --concurrency 16 \
-     --target-kept 300 --effort low --out data/distilled_coding.jsonl
    ```
-   *(Automatically resumes from any verified traces already in `data/distilled_coding.jsonl`.)*
 
 3. **Train the v2 `gated_workspace` coding checkpoint** (detaches the 40-layer stem outside autograd, slices target tokens before `lm_head`, applies top-128 sparse KL retention across all `T in {2, 3, 4}`, supervises `<think>` + direct coding, and jointly aligns `MTP` + `DFlash2` taps `[33, 47, 61]`):
    ```bash

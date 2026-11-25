@@ -88,22 +88,22 @@ def _apply_template_safe(
     enable_thinking: bool,
     reasoning_effort: str = "medium",
 ) -> List[int]:
-    try:
-        return list(
-            tok.apply_chat_template(
-                messages,
-                add_generation_prompt=add_generation_prompt,
-                enable_thinking=enable_thinking,
-                reasoning_effort=reasoning_effort,
+    for extra_kw in (
+        {"enable_thinking": enable_thinking, "preserve_thinking": enable_thinking, "reasoning_effort": reasoning_effort},
+        {"enable_thinking": enable_thinking, "reasoning_effort": reasoning_effort},
+        {},
+    ):
+        try:
+            return list(
+                tok.apply_chat_template(
+                    messages,
+                    add_generation_prompt=add_generation_prompt,
+                    **extra_kw,
+                )
             )
-        )
-    except TypeError:
-        return list(
-            tok.apply_chat_template(
-                messages,
-                add_generation_prompt=add_generation_prompt,
-            )
-        )
+        except TypeError:
+            continue
+    return list(tok.apply_chat_template(messages, add_generation_prompt=add_generation_prompt))
 
 
 def encode_supervised(
@@ -162,10 +162,25 @@ def encode_supervised(
                 enable_thinking=True,
                 reasoning_effort=reasoning_effort,
             )
-            # Fallback if a simplified tokenizer ignores reasoning_content
-            if len(full_ids) <= len(prompt_ids) + 2:
-                manual = f"<think>\n{item['reasoning']}\n</think>\n\n{ans_text}"
-                full_ids = prompt_ids + list(tok.encode(manual, add_special_tokens=False))
+            # Guarantee exact prefix match & preserved reasoning even if template strips reasoning_content
+            if (
+                len(full_ids) <= len(prompt_ids) + 2
+                or full_ids[: len(prompt_ids)] != prompt_ids
+            ):
+                tail_str = (
+                    tok.decode(prompt_ids[-6:]) if hasattr(tok, "decode") else ""
+                )
+                r_clean = str(item["reasoning"]).strip()
+                cont = (
+                    f"{r_clean}\n</think>\n\n{ans_text}"
+                    if "<think>" in tail_str
+                    else f"<think>\n{r_clean}\n</think>\n\n{ans_text}"
+                )
+                cont_ids = list(tok.encode(cont, add_special_tokens=False))
+                eos_id = getattr(tok, "eos_token_id", None)
+                if eos_id is not None and (not cont_ids or cont_ids[-1] != eos_id):
+                    cont_ids.append(int(eos_id))
+                full_ids = prompt_ids + cont_ids
         else:
             ans_ids = list(tok.encode(" " + ans_text.lstrip(), add_special_tokens=False))
             eos_id = getattr(tok, "eos_token_id", None)
