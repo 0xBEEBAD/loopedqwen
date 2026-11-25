@@ -35,8 +35,27 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 - **Instruct Retention Probe (`n=30` `val`):** `T=2` top-1 agree **`94.2%`** (`kl = 0.172`), `T=3` top-1 agree **`93.0%`** (`kl = 0.164`, fixing v1's unregularized `T≥3` drift).
 - **Direct Coding `val` (`n=20`, stock BF16 MTP):** `T=1`: `19/20` (`78.2%` MTP accept) → `T=2`: **`20/20`** (**`98.7%`** MTP accept) → `T=3`: **`20/20`** (**`99.9%`** MTP accept).
 
-## Hard Out-of-Distribution Public Benchmarks (`scripts/eval_public_coding.py` — Next Up)
+## Archive & Provenance (Step 5)
 
-1. **LiveCodeBench v6** (`175` real 2025 problems: `43` easy, `52` medium, `80` hard)
+- **Local self-contained bundle:** `archive/local_v2_coder_600/` (verified via `shasum -a 256 -c SHA256SUMS`; v1 backup `archive/local_gate4_winner/` preserved untouched)
+- **`ckpt_600.safetensors` SHA-256:** `b870386115f94c0f685728471795d84ccf9be4fd1880c9de385bdebcabfeec8f`
+- **`ckpt_600.json` SHA-256:** `5594ac8ec4e35a543b0b17b48f746c21732909caaf16303ed5c1f8763a7ef823`
+- **Bundled drafter:** `model-mtp.safetensors` (15-tensor merged BF16 MTP head calibrated at `T=2`)
+
+## Public Local-Model Reference Table (Apples-to-Apples Benchmarks In Progress)
+
+> `eval_coding.py` tests the in-repo held-out bug-fix & invariant suite (`data/coding_tasks.py`). External models below report standardized public benchmarks; **LiveCodeBench v6**, **AIME**, and **HumanEval+** are running now on `ckpt_600` (`T=1, 2, 3`) for direct apples-to-apples comparison.
+
+| Model | Architecture & Local Footprint | GSM8K | LiveCodeBench v6 | HumanEval / HE+ | SWE-bench (Verified / Pro / DeepSWE 1.1) | Terminal-Bench 2.1 | Token Efficiency vs Base Qwen3.8 |
+|---|---|---:|---:|---:|---|---:|---|
+| **Qwen3.8-27B** *(Base, Apache 2.0)* | 27B dense VLM (`~29 GB` 8-bit MLX) | `97.8%` *(44/45 CoT)* | `90.3%` *(official)* / `76.8%` *(UkisAI)* | `90%+` | Pro `61.7%` / QwenSWE `79.0%` / DeepSWE `42.2%` | `69.2%–73.0%` | Baseline |
+| **Swift 1.5 (UkisAI)** *(Qwen3.8-27B FT)* | 27B dense FT (`~29 GB` 8-bit) | — | `81.7%` *(+5.0 pp in UkisAI harness)* | — | Aider 1st-try `30.8%` vs `27.1%` base | — | `~40%–45%` fewer `<think>` tokens |
+| **ThinkingCap (BottleCap AI)** *(Qwen3.8-27B FT)* | 27B dense FT (`~29 GB` 8-bit) | — | — | — | Matches base Aider retry (`~77.6%`) | — | `~37%–40%` fewer median tokens |
+| **Inkling 2 Mini** *(Thinking Machines Lab, Nov 2026)* | 26.4B MoE / `3.4B–5.4B` active, **Looped 3x** (`~20 GB`, `1M` ctx) | `96.5%–97.7%` | — | `90%–92%` | Verified `79.2%` / Pro v2 Hard `77.9%` / DeepSWE `48.2%` | `~71.6%` | Native 3x looped MoE (`25–100+ tok/s` w/ DSpark) |
+| **Looped Qwen3.8-27B v2 (`ckpt_600`, `T=2`)** | 27B dense + Looped 16-layer core + calibrated BF16 MTP (`~29.8 GB`) | **`100.0%` (`45/45` CoT & `<think>`)** | *running now (`175`)* | *queued (`164`)* | In-repo coding `test`: **`100.0%` (`200/200`)** vs `85.5%` stock | — | **`78%` fewer** coding `<think>` tokens; **`50%` fewer** GSM8K CoT tokens |
+
+## Hard Out-of-Distribution Public Benchmarks (`scripts/eval_public_coding.py` — Running Now)
+
+1. **LiveCodeBench v6** (`175` real 2025 problems: `43` easy, `52` medium, `80` hard — *running block 1/11 now*)
 2. **AIME** (`90` competition math problems in `data/aime.parquet`)
 3. **HumanEval+** (`164` problems, 80x EvalPlus edge cases — direct comparison vs `Inkling 2 Mini` `90%–92%`)
