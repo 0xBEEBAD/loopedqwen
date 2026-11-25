@@ -27,6 +27,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import pickle
 import random
 import re
 import sys
@@ -39,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
-from mlx.utils import tree_flatten
+from mlx.utils import tree_flatten, tree_unflatten
 
 from data.coding_tasks import (
     CODING_RETENTION_ITEMS,
@@ -270,6 +272,47 @@ def sparse_kl_div(student_logits: mx.array, ref_idx: mx.array, ref_top_lp: mx.ar
     return mx.mean(kl_top + mx.maximum(kl_tail, 0.0))
 
 
+def chunked_sparse_kl_loss(
+    model: LoopedQwen38,
+    normed_h: mx.array,
+    ref_idx: mx.array,
+    ref_top_lp: mx.array,
+    chunk_size: int = 64,
+) -> mx.array:
+    """Compute ``sparse_kl_div(model._project_logits(normed_h), ref_idx, ref_top_lp)``
+    in checkpointed 64-token slices so 248k-vocab logits/grads never monopolize Metal.
+    """
+    W = int(normed_h.shape[1])
+    if W <= 0:
+        return mx.array(0.0, dtype=mx.float32)
+
+    def _slice_kl(h_c: mx.array, idx_c: mx.array, lp_c: mx.array) -> mx.array:
+        lg_c = model._project_logits(h_c)
+        s_f32 = lg_c.astype(mx.float32)
+        s_lse = mx.logsumexp(s_f32, axis=-1, keepdims=True)
+        s_top_lp = mx.take_along_axis(s_f32, mx.stop_gradient(idx_c), axis=-1) - s_lse
+        lp_stop = mx.stop_gradient(lp_c)
+        p_top = mx.exp(lp_stop)
+        kl_top = mx.sum(p_top * (lp_stop - s_top_lp), axis=-1)
+        p_tail = mx.maximum(1.0 - mx.sum(p_top, axis=-1), 1e-7)
+        s_prob_sum = mx.minimum(mx.sum(mx.exp(s_top_lp), axis=-1), 1.0 - 1e-7)
+        q_tail = mx.maximum(1.0 - s_prob_sum, 1e-7)
+        kl_tail = p_tail * (mx.log(p_tail) - mx.log(q_tail))
+        return mx.sum(kl_top + mx.maximum(kl_tail, 0.0))
+
+    ckpt_kl = mx.checkpoint(_slice_kl)
+    total = mx.array(0.0, dtype=mx.float32)
+    pos = 0
+    cs = max(16, int(chunk_size))
+    while pos < W:
+        end = min(pos + cs, W)
+        total = total + ckpt_kl(
+            normed_h[:, pos:end, :], ref_idx[:, pos:end, :], ref_top_lp[:, pos:end, :]
+        )
+        pos = end
+    return total / float(W * int(normed_h.shape[0]))
+
+
 def _valid_dflash_taps(model: LoopedQwen38) -> Tuple[int, ...]:
     n_total = len(model.layers)
     return tuple(l for l in DFLASH2_DEFAULT_LAYERS if model.cfg.core_start <= l < n_total)
@@ -308,14 +351,15 @@ def build_step_loss(
                 num_passes=T,
                 deep_supervision=False,
                 logit_slice=l_slice,
+                skip_lm_head=True,
                 capture_layers=dflash_taps if use_dflash else None,
             )
             if use_dflash:
-                got_logits, got_taps = out
+                got_normed, got_taps = out
             else:
-                got_logits, got_taps = out, None
+                got_normed, got_taps = out, None
 
-            kl = sparse_kl_div(got_logits, ref_idx, ref_top_lp)
+            kl = chunked_sparse_kl_loss(model, got_normed, ref_idx, ref_top_lp, chunk_size=64)
             total = lam_kl * kl
 
             tap_loss = mx.array(0.0)
@@ -369,7 +413,7 @@ def build_step_loss(
             if h_or_lg is None or weights[p] == 0:
                 continue
             if skip_lm:
-                ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=128)
+                ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=64)
             else:
                 ce = nn.losses.cross_entropy(
                     h_or_lg.reshape(-1, h_or_lg.shape[-1]), tgt.reshape(-1)
@@ -390,7 +434,7 @@ def build_step_loss(
             mtp_in_tok = ids[:, prompt_len:-1]
             mtp_tgt = ids[:, prompt_len + 1 :]
             mtp_normed = model.mtp_forward(mtp_h, mtp_in_tok, return_normed=True)
-            mtp_loss = model.chunked_lm_ce_loss(mtp_normed, mtp_tgt, chunk_size=128)
+            mtp_loss = model.chunked_lm_ce_loss(mtp_normed, mtp_tgt, chunk_size=64)
             total = total + lam_mtp * mtp_loss
 
         return total, (ce_terms, kl, mtp_loss, mx.array(0.0))
@@ -449,6 +493,7 @@ def main():
     ap.add_argument("--memory-limit-gb", type=float, default=96.0)
     ap.add_argument("--out", default="runs/v2_coder")
     ap.add_argument("--resume", default=None)
+    ap.add_argument("--auto-resume", action="store_true", help="Save/restore exact trainer state across transient Metal resets")
     ap.add_argument("--ckpt-every", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dry-run", action="store_true")
@@ -561,8 +606,35 @@ def main():
 
     efforts = ("low", "medium", "xhigh")
     log_path = out / "train.jsonl"
+    resume_st_path = out / "_resume_state.safetensors"
+    resume_meta_path = out / "_resume_meta.pkl"
+    start_step = 0
+
+    if args.auto_resume and resume_st_path.exists() and resume_meta_path.exists():
+        meta_blob = pickle.loads(resume_meta_path.read_bytes())
+        start_step = int(meta_blob["next_step"])
+        rng.setstate(meta_blob["rng_state"])
+        saved_arrays = dict(mx.load(str(resume_st_path)))
+        model_upd = [(k[6:], v) for k, v in saved_arrays.items() if k.startswith("model.")]
+        model.load_weights(model_upd, strict=False)
+        for gname, keys, opt, _ in opt_groups:
+            if not keys:
+                continue
+            pfx = f"opt.{gname}."
+            sub = [(k[len(pfx) :], v) for k, v in saved_arrays.items() if k.startswith(pfx)]
+            if sub:
+                opt.state = tree_unflatten(sub)
+        mx.eval(model.trainable_parameters(), *[opt.state for _, keys, opt, _ in opt_groups if keys])
+        if log_path.exists():
+            kept = [
+                ln for ln in log_path.read_text().splitlines()
+                if ln.strip() and json.loads(ln).get("step", 0) < start_step
+            ]
+            log_path.write_text(("\n".join(kept) + "\n") if kept else "")
+        print(f"[auto-resume] Restored exact trainer + AdamW state at step {start_step}/{args.steps}", flush=True)
+
     with log_path.open("a") as logf:
-        for step in range(args.steps):
+        for step in range(start_step, args.steps):
             t0 = time.time()
             accum_grads: Dict[str, mx.array] = {
                 k: mx.zeros_like(v) for k, v in model.trainable_state().items()
@@ -652,26 +724,42 @@ def main():
                 mx.clear_cache()
 
                 # 3. Forward + backward ONLY through passes 1..T-1 + coda!
-                (loss, aux), grads = loss_and_grad(
-                    anchor,
-                    s0,
-                    ids,
-                    prompt_len,
-                    weights,
-                    is_ret,
-                    args.kl_window,
-                    ref_idx,
-                    ref_top_lp,
-                    ref_taps,
-                )
-                flat_g = dict(tree_flatten(grads))
+                # Guard against transient macOS GUI Metal watchdog (kIOGPUCommandBufferCallbackErrorImpactingInteractivity)
+                for attempt in range(4):
+                    try:
+                        (loss, aux), grads = loss_and_grad(
+                            anchor,
+                            s0,
+                            ids,
+                            prompt_len,
+                            weights,
+                            is_ret,
+                            args.kl_window,
+                            ref_idx,
+                            ref_top_lp,
+                            ref_taps,
+                        )
+                        flat_g = dict(tree_flatten(grads))
+                        ce_terms, kl_v, mtp_v, tap_v = aux
+                        mx.eval(loss, kl_v, mtp_v, tap_v, *flat_g.values())
+                        break
+                    except RuntimeError as exc:
+                        if "METAL" in str(exc) and attempt < 3:
+                            print(
+                                f"  [warn] transient Metal watchdog ({exc}); cooling 1s and retrying ({attempt + 1}/3)",
+                                flush=True,
+                            )
+                            mx.clear_cache()
+                            time.sleep(1.0)
+                            continue
+                        raise
+
                 inv_acc = 1.0 / float(micro_Target)
                 for k in accum_grads:
                     if k in flat_g:
                         accum_grads[k] = accum_grads[k] + flat_g[k] * inv_acc
-
-                ce_terms, kl_v, mtp_v, tap_v = aux
-                mx.eval(loss, kl_v, mtp_v, tap_v, *accum_grads.values())
+                mx.eval(*accum_grads.values())
+                mx.synchronize()
                 step_losses.append(float(loss.item()))
                 step_kls.append(float(kl_v.item()))
                 step_mtps.append(float(mtp_v.item()))
@@ -682,6 +770,13 @@ def main():
             # Global gradient norm clip across all accumulated trainable tensors
             sq_sum = sum(mx.sum(g.astype(mx.float32) * g.astype(mx.float32)) for g in accum_grads.values())
             gnorm = mx.sqrt(sq_sum)
+            mx.eval(gnorm)
+            gnorm_val = float(gnorm.item())
+            loss_mean = sum(step_losses) / len(step_losses)
+            if not math.isfinite(gnorm_val) or not math.isfinite(loss_mean):
+                raise RuntimeError(
+                    f"Non-finite training state at step {step}: loss={loss_mean}, grad_norm={gnorm_val}"
+                )
             clip_scale = mx.minimum(1.0, 1.0 / (gnorm + 1e-6))
             clipped = {k: g * clip_scale for k, g in accum_grads.items()}
 
@@ -700,7 +795,6 @@ def main():
                 )
             model.load_weights(list(upd.items()), strict=False)
             mx.eval(
-                gnorm,
                 model.trainable_parameters(),
                 *[opt.state for _, keys, opt, _ in opt_groups if keys],
             )
@@ -709,11 +803,11 @@ def main():
             rec = {
                 "step": step,
                 "Ts": sampled_Ts,
-                "loss": sum(step_losses) / len(step_losses),
+                "loss": loss_mean,
                 "kl": sum(step_kls) / len(step_kls),
                 "mtp_ce": sum(step_mtps) / len(step_mtps),
                 "dflash_align": sum(step_taps) / len(step_taps),
-                "grad_norm": float(gnorm.item()),
+                "grad_norm": gnorm_val,
                 "lr_scale": scale,
                 "sec": time.time() - t0,
                 "peak_gb": mx.get_peak_memory() / 1e9,
@@ -733,9 +827,31 @@ def main():
                     extra={"step": step + 1, "T_max": args.max_train_passes},
                 )
                 print(f"  saved {p}", flush=True)
+            if args.auto_resume and not args.dry_run and ((step + 1) % 10 == 0):
+                bundle: Dict[str, mx.array] = {
+                    f"model.{k}": v for k, v in model.trainable_state().items()
+                }
+                for gname, keys, opt, _ in opt_groups:
+                    if not keys:
+                        continue
+                    for ok, ov in tree_flatten(opt.state):
+                        if isinstance(ov, mx.array):
+                            bundle[f"opt.{gname}.{ok}"] = ov
+                tmp_st = out / "_resume_state.tmp.safetensors"
+                tmp_meta = out / "_resume_meta.tmp.pkl"
+                mx.save_safetensors(str(tmp_st), bundle)
+                tmp_meta.write_bytes(
+                    pickle.dumps({"next_step": step + 1, "rng_state": rng.getstate()})
+                )
+                os.replace(tmp_st, resume_st_path)
+                os.replace(tmp_meta, resume_meta_path)
             if args.dry_run and step >= 1:
                 break
 
+    if resume_st_path.exists():
+        resume_st_path.unlink()
+    if resume_meta_path.exists():
+        resume_meta_path.unlink()
     print("done")
 
 

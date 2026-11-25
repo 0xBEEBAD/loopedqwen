@@ -530,3 +530,88 @@ def test_archive_bundle_and_archive_adapter_cli(tmp_path: Path):
     assert (dest / "RUNBOOK.md").exists()
 
 
+def test_wy_chunked_gated_delta_exact_forward_and_backward():
+    import mlx_lm.models.gated_delta as gd
+    import mlx_lm.models.qwen3_5 as q35
+    from looped_qwen38 import (
+        _ORIG_GATED_DELTA_OPS,
+        _ORIG_GATED_DELTA_UPDATE,
+        install_chunked_gated_delta_training,
+    )
+
+    orig_ops = _ORIG_GATED_DELTA_OPS or gd.gated_delta_ops
+    orig_upd = _ORIG_GATED_DELTA_UPDATE or gd.gated_delta_update
+    install_chunked_gated_delta_training(chunk_size=16)
+    patched_upd = q35.gated_delta_update
+    try:
+        mx.random.seed(123)
+        # Include extreme decays (a up to +25, A up to 16 -> exp(-400) == 0.0 in FP32!)
+        A_log = mx.log(mx.array([0.5, 4.0, 10.0, 15.5], dtype=mx.float32))
+        dt_bias = mx.ones((4,), dtype=mx.float32)
+        for seq_len in (32, 45):
+            q = mx.random.normal((1, seq_len, 2, 32)).astype(mx.float32) * 0.15
+            k = mx.random.normal((1, seq_len, 2, 32)).astype(mx.float32) * 0.15
+            v = mx.random.normal((1, seq_len, 4, 32)).astype(mx.float32) * 0.25
+            a = mx.random.uniform(-4.0, 25.0, (1, seq_len, 4)).astype(mx.float32)
+            b = mx.random.normal((1, seq_len, 4)).astype(mx.float32)
+            dy = mx.random.normal((1, seq_len, 4, 32)).astype(mx.float32)
+
+            def f_ref(q, k, v, a, b):
+                y, st = orig_upd(q, k, v, a, b, A_log, dt_bias, use_kernel=False)
+                return mx.sum(y * dy) + 0.1 * mx.sum(st)
+
+            def f_wy(q, k, v, a, b):
+                y, st = patched_upd(q, k, v, a, b, A_log, dt_bias, use_kernel=False)
+                return mx.sum(y * dy) + 0.1 * mx.sum(st)
+
+            l_r, g_r = mx.value_and_grad(f_ref, argnums=(0, 1, 2, 3, 4))(q, k, v, a, b)
+            l_w, g_w = mx.value_and_grad(f_wy, argnums=(0, 1, 2, 3, 4))(q, k, v, a, b)
+            mx.eval(l_r, l_w, *g_r, *g_w)
+            assert bool(mx.isfinite(l_w).item())
+            assert abs(float(l_r.item()) - float(l_w.item())) < 1e-4
+            for gr, gw in zip(g_r, g_w):
+                assert bool(mx.isfinite(gw).all().item())
+                assert float(mx.max(mx.abs(gr - gw)).item()) < 1e-4
+    finally:
+        gd.gated_delta_ops = orig_ops
+        gd.gated_delta_update = orig_upd
+        q35.gated_delta_update = orig_upd
+
+
+def test_batch_generator_exact_greedy_parity_across_depths():
+    from mlx_lm.generate import BatchGenerator
+    from mlx_lm.sample_utils import make_sampler
+
+    base = make_mini_qwen38(quantize_8bit=True, seed=42)
+    model = LoopedQwen38(base, make_loop_cfg(num_passes=3))
+    perturb(model, scale=3e-2, seed=7)
+    model.eval()
+
+    prompts = [[11, 22, 33, 44], [55, 66, 77, 88, 99, 101, 102], [12, 13, 14, 15, 16], [201, 202, 203]]
+    for T in (1, 2, 3):
+        model.cfg.num_passes = T
+        refs = [greedy_reference(model, p, T=T, max_tokens=15) for p in prompts]
+        bg = BatchGenerator(
+            model,
+            max_tokens=15,
+            stop_tokens=[],
+            sampler=make_sampler(temp=0.0),
+            completion_batch_size=4,
+            prefill_batch_size=1,
+        )
+        uids = bg.insert(prompts, [15] * len(prompts))
+        got = {u: [] for u in uids}
+        while True:
+            resps = bg.next_generated()
+            if not resps:
+                break
+            for r in resps:
+                if r.finish_reason != "stop":
+                    got[r.uid].append(r.token)
+        bg.close()
+        assert [got[u] for u in uids] == refs, f"BatchGenerator diverged at T={T}"
+    model.unwrap_lora()
+
+
+
+

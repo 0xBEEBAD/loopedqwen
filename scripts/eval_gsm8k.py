@@ -78,6 +78,8 @@ def main():
     ap.add_argument("--reasoning-effort", choices=["low", "medium", "xhigh"], default="xhigh")
     ap.add_argument("--few-shot", type=int, default=0)
     ap.add_argument("--ablate-adapters", action="store_true")
+    ap.add_argument("--mtp", action="store_true", help="Use lossless BF16 MTP speculative greedy decoding")
+    ap.add_argument("--mtp-weights", default=None)
     args = ap.parse_args()
 
     from mlx_lm import load
@@ -88,20 +90,28 @@ def main():
     base.eval()
     eos = tok.eos_token_ids
     model = base
-    if args.checkpoint:
+    if args.checkpoint or args.mtp:
         from dataclasses import replace
         from looped_qwen38 import LoopedQwen38, LoopConfig
 
         max_p = max(int(x) for x in args.passes.split(","))
-        meta_p = Path(args.checkpoint).with_suffix(".json")
-        if meta_p.is_file():
+        meta_p = Path(args.checkpoint).with_suffix(".json") if args.checkpoint else None
+        if meta_p and meta_p.is_file():
             meta = json.loads(meta_p.read_text())
             cfg = LoopConfig.from_metadata(meta, num_passes=max_p)
         else:
             cfg = LoopConfig(num_passes=max_p)
         model = LoopedQwen38(base, cfg)
-        model.load_adapters(args.checkpoint)
+        if args.checkpoint:
+            model.load_adapters(args.checkpoint)
         model.ablate_adapters = args.ablate_adapters
+        if args.mtp:
+            from speculative import attach_mtp, resolve_mtp_file
+
+            mtp_file = resolve_mtp_file(args.model, args.mtp_weights)
+            if mtp_file is None:
+                raise FileNotFoundError("MTP weights not found; pass --mtp-weights")
+            attach_mtp(model, mtp_weights_path=mtp_file, freeze_pretrained=True)
         model.eval()
 
     fs_prefix = ""
@@ -137,29 +147,41 @@ def run(args, model, tok, eos, items, fs_prefix, results):
                 enable_thinking=bool(args.thinking),
                 reasoning_effort=args.reasoning_effort,
             )
-            tokens = mx.array([ids])
-            cache = (
-                model.make_loop_cache(T)
-                if hasattr(model, "make_loop_cache")
-                else model.make_cache()
-            )
-            kw = {"num_passes": T} if hasattr(model, "make_loop_cache") else {}
-            logits = model(tokens, cache=cache, **kw)
-            cur = logits[:, -1:]
-            out_ids = []
-            finish = "length"
-            for step in range(args.max_tokens):
-                nxt = mx.argmax(cur, axis=-1)
-                mx.eval(nxt)
-                tid = nxt.item()
-                if tid in eos:
-                    finish = "stop"
-                    break
-                out_ids.append(tid)
-                if step + 1 == args.max_tokens:
-                    break
-                logits = model(nxt, cache=cache, **kw)
+            if getattr(args, "mtp", False):
+                from speculative import mtp_speculative_generate
+
+                out_ids, stats = mtp_speculative_generate(
+                    model,
+                    list(ids),
+                    num_passes=T,
+                    max_tokens=args.max_tokens,
+                    eos_token_ids=list(eos),
+                )
+                finish = stats.finish_reason
+            else:
+                tokens = mx.array([ids])
+                cache = (
+                    model.make_loop_cache(T)
+                    if hasattr(model, "make_loop_cache")
+                    else model.make_cache()
+                )
+                kw = {"num_passes": T} if hasattr(model, "make_loop_cache") else {}
+                logits = model(tokens, cache=cache, **kw)
                 cur = logits[:, -1:]
+                out_ids = []
+                finish = "length"
+                for step in range(args.max_tokens):
+                    nxt = mx.argmax(cur, axis=-1)
+                    mx.eval(nxt)
+                    tid = nxt.item()
+                    if tid in eos:
+                        finish = "stop"
+                        break
+                    out_ids.append(tid)
+                    if step + 1 == args.max_tokens:
+                        break
+                    logits = model(nxt, cache=cache, **kw)
+                    cur = logits[:, -1:]
             gen_tokens += len(out_ids)
             text = tok.decode(out_ids)
             pred = final_number(

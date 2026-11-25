@@ -67,74 +67,198 @@ def _rms_match(src: mx.array, ref: mx.array, eps: float = 1e-6) -> mx.array:
 
 _DELTA_SCAN_CACHE: Dict[int, Any] = {}
 _ORIG_GATED_DELTA_OPS: Any = None
+_ORIG_GATED_DELTA_UPDATE: Any = None
+
+
+def _solve_unit_tril_batched(L: mx.array) -> mx.array:
+    """Invert ``(I + L)`` where ``L [..., C, C]`` is strictly lower triangular
+    (``C`` a power of 2, ``C >= 2``) via ``O(log C)`` 2x2 block recursion.
+
+    Every intermediate block is a true contractive sub-chunk inverse, avoiding
+    power-series growth on collinear keys while staying 100% in GPU matmuls.
+    """
+    C = int(L.shape[-1])
+    prefix = L.shape[:-2]
+    n_blk = C // 2
+    b_offs = mx.arange(n_blk)[:, None] * 2 + mx.arange(2)[None, :]
+    L_blk = L[..., b_offs[:, :, None], b_offs[:, None, :]]
+    l10 = L_blk[..., 1:2, 0:1]
+    z = mx.zeros_like(l10)
+    o = mx.ones_like(l10)
+    inv = mx.concatenate(
+        [mx.concatenate([o, z], axis=-1), mx.concatenate([-l10, o], axis=-1)],
+        axis=-2,
+    )
+    b = 2
+    while b < C:
+        n_next = C // (2 * b)
+        inv = inv.reshape(*prefix, n_next, 2, b, b)
+        T00_inv = inv[..., 0, :, :]
+        T11_inv = inv[..., 1, :, :]
+        r_idx = mx.arange(n_next)[:, None] * (2 * b) + b + mx.arange(b)[None, :]
+        c_idx = mx.arange(n_next)[:, None] * (2 * b) + mx.arange(b)[None, :]
+        L10 = L[..., r_idx[:, :, None], c_idx[:, None, :]]
+        BL = -(T11_inv @ (L10 @ T00_inv))
+        TR = mx.zeros_like(BL)
+        inv = mx.concatenate(
+            [
+                mx.concatenate([T00_inv, TR], axis=-1),
+                mx.concatenate([BL, T11_inv], axis=-1),
+            ],
+            axis=-2,
+        )
+        b *= 2
+    return inv.squeeze(-3)
 
 
 def _make_checkpointed_delta_scan(chunk_len: int):
-    def _scan(q_c, k_c, v_c, g_c, beta_c, state):
-        ys = []
-        for t in range(chunk_len):
-            gt = g_c[:, t]
-            decay = gt[..., None, None] if gt.ndim == 2 else gt[..., None, :]
-            state = state * decay
-            kt = k_c[:, t]
-            qt = q_c[:, t]
-            vt = v_c[:, t]
-            bt = beta_c[:, t]
-            kv_mem = (state * kt[..., None, :]).sum(axis=-1)
-            delta = (vt - kv_mem) * bt[..., None]
-            state = state + kt[..., None, :] * delta[..., None]
-            y = (state * qt[..., None, :]).sum(axis=-1)
-            ys.append(y.astype(q_c.dtype))
-        return mx.stack(ys, axis=1), state
+    def _wy_scan_logg(q_c, k_c, v_c, log_g_c, beta_c, state):
+        orig_dtype = q_c.dtype
+        C = int(q_c.shape[1])
+        q = q_c.transpose(0, 2, 1, 3).astype(mx.float32)
+        k = k_c.transpose(0, 2, 1, 3).astype(mx.float32)
+        v = v_c.transpose(0, 2, 1, 3).astype(mx.float32)
+        log_g = mx.minimum(log_g_c.transpose(0, 2, 1).astype(mx.float32), 0.0)
+        beta = beta_c.transpose(0, 2, 1).astype(mx.float32)
 
-    return mx.checkpoint(_scan)
+        csum = mx.cumsum(log_g, axis=-1)
+
+        idx = mx.arange(C)
+        strict_tril = idx[:, None] > idx[None, :]
+        incl_tril = idx[:, None] >= idx[None, :]
+
+        diff = csum[..., :, None] - csum[..., None, :]
+        Gamma_strict = mx.exp(mx.where(strict_tril, diff, -1e30))
+        Gamma_incl = mx.exp(mx.where(incl_tril, diff, -1e30))
+        gamma_init = mx.exp(csum)[..., :, None]
+
+        kk = k @ k.swapaxes(-1, -2)
+        L = beta[..., :, None] * Gamma_strict * kk
+        inv_I_plus_L = _solve_unit_tril_batched(L)
+
+        sk = k @ state.swapaxes(-1, -2)
+        rhs = beta[..., :, None] * (v - gamma_init * sk)
+        delta = inv_I_plus_L @ rhs
+
+        sq = q @ state.swapaxes(-1, -2)
+        qk = q @ k.swapaxes(-1, -2)
+        y = gamma_init * sq + (Gamma_incl * qk) @ delta
+
+        decay_end = mx.exp(csum[..., -1:])[..., None]
+        w_end = mx.exp(mx.minimum(csum[..., -1:] - csum, 0.0))[..., :, None]
+        new_state = decay_end * state + (w_end * delta).swapaxes(-1, -2) @ k
+        return y.transpose(0, 2, 1, 3).astype(orig_dtype), new_state
+
+    return mx.checkpoint(_wy_scan_logg)
+
+
+def _next_pow2_ge2(n: int) -> int:
+    p = 2
+    while p < n:
+        p *= 2
+    return p
+
+
+def _run_wy_chunked_from_logg(q, k, v, log_g, beta, state, cs: int):
+    B, T, Hk, Dk = q.shape
+    Hv, Dv = v.shape[-2:]
+    if state is None:
+        state = mx.zeros((B, Hv, Dv, Dk), dtype=mx.float32)
+    if (rf := Hv // Hk) > 1:
+        q = mx.repeat(q, rf, -2)
+        k = mx.repeat(k, rf, -2)
+    ys = []
+    pos = 0
+    while pos + cs <= T:
+        fn = _DELTA_SCAN_CACHE.get(cs)
+        if fn is None:
+            fn = _make_checkpointed_delta_scan(cs)
+            _DELTA_SCAN_CACHE[cs] = fn
+        y_c, state = fn(
+            q[:, pos : pos + cs],
+            k[:, pos : pos + cs],
+            v[:, pos : pos + cs],
+            log_g[:, pos : pos + cs],
+            beta[:, pos : pos + cs],
+            state,
+        )
+        ys.append(y_c)
+        pos += cs
+
+    if pos < T:
+        rem = T - pos
+        p2 = _next_pow2_ge2(rem)
+        fn = _DELTA_SCAN_CACHE.get(p2)
+        if fn is None:
+            fn = _make_checkpointed_delta_scan(p2)
+            _DELTA_SCAN_CACHE[p2] = fn
+        if p2 == rem:
+            y_r, state = fn(
+                q[:, pos:], k[:, pos:], v[:, pos:], log_g[:, pos:], beta[:, pos:], state
+            )
+            ys.append(y_r)
+        else:
+            pad = p2 - rem
+            q_p = mx.pad(q[:, pos:], [(0, 0), (0, pad), (0, 0), (0, 0)])
+            k_p = mx.pad(k[:, pos:], [(0, 0), (0, pad), (0, 0), (0, 0)])
+            v_p = mx.pad(v[:, pos:], [(0, 0), (0, pad), (0, 0), (0, 0)])
+            # Identity decay in log space is log(1.0) == 0.0; beta == 0.0 leaves state unchanged
+            lg_p = mx.pad(log_g[:, pos:], [(0, 0), (0, pad), (0, 0)], constant_values=0.0)
+            b_p = mx.pad(beta[:, pos:], [(0, 0), (0, pad), (0, 0)], constant_values=0.0)
+            y_p, state = fn(q_p, k_p, v_p, lg_p, b_p, state)
+            ys.append(y_p[:, :rem])
+
+    return mx.concatenate(ys, axis=1), state
 
 
 def install_chunked_gated_delta_training(chunk_size: int = 64) -> None:
-    """Patch ``mlx_lm.models.gated_delta.gated_delta_ops`` with a bit-exact
-    ``mx.checkpoint``-chunked scan so long-sequence training never holds all
-    ``L`` recurrent ``[Hv, Dv, Dk]`` FP32 states in memory simultaneously.
+    """Patch ``gated_delta_update`` / ``gated_delta_ops`` with a checkpointed
+    log-space WY matrix-parallel chunk scan (~12x faster than sequential token
+    loops, immune to ``exp -> log`` float32 underflow ``1/g`` NaNs, and bounded
+    in activation memory).
     """
-    global _ORIG_GATED_DELTA_OPS
+    global _ORIG_GATED_DELTA_OPS, _ORIG_GATED_DELTA_UPDATE
     import mlx_lm.models.gated_delta as gd
+    import mlx_lm.models.qwen3_5 as q35
 
     if _ORIG_GATED_DELTA_OPS is None:
         _ORIG_GATED_DELTA_OPS = gd.gated_delta_ops
+    if _ORIG_GATED_DELTA_UPDATE is None:
+        _ORIG_GATED_DELTA_UPDATE = gd.gated_delta_update
 
-    orig_fn = _ORIG_GATED_DELTA_OPS
-    cs = max(8, int(chunk_size))
+    orig_ops = _ORIG_GATED_DELTA_OPS
+    orig_update = _ORIG_GATED_DELTA_UPDATE
+    cs = _next_pow2_ge2(max(8, int(chunk_size)))
 
     def _chunked_gated_delta_ops(q, k, v, g, beta, state=None, mask=None):
-        if mask is not None or q.shape[1] <= cs:
-            return orig_fn(q, k, v, g, beta, state, mask)
-        B, T, Hk, Dk = q.shape
-        Hv, Dv = v.shape[-2:]
-        if state is None:
-            state = mx.zeros((B, Hv, Dv, Dk), dtype=mx.float32)
-        if (rf := Hv // Hk) > 1:
-            q = mx.repeat(q, rf, -2)
-            k = mx.repeat(k, rf, -2)
-        ys = []
-        pos = 0
-        while pos < T:
-            c_len = min(cs, T - pos)
-            fn = _DELTA_SCAN_CACHE.get(c_len)
-            if fn is None:
-                fn = _make_checkpointed_delta_scan(c_len)
-                _DELTA_SCAN_CACHE[c_len] = fn
-            y_c, state = fn(
-                q[:, pos : pos + c_len],
-                k[:, pos : pos + c_len],
-                v[:, pos : pos + c_len],
-                g[:, pos : pos + c_len],
-                beta[:, pos : pos + c_len],
-                state,
+        if mask is not None or g.ndim != 3 or q.shape[1] <= 8:
+            return orig_ops(q, k, v, g, beta, state, mask)
+        # Safe floor 1e-12 prevents 1/g > FLT_MAX in VJP when called with pre-exponentiated g
+        log_g = mx.log(mx.maximum(g.astype(mx.float32), 1e-12))
+        return _run_wy_chunked_from_logg(q, k, v, log_g, beta, state, cs)
+
+    def _chunked_gated_delta_update(
+        q, k, v, a, b, A_log, dt_bias, state=None, mask=None, use_kernel: bool = True
+    ):
+        # Preserve exact fused Metal kernel fast path during eval() / inference / stem
+        if use_kernel and mx.default_device() == mx.gpu and mx.metal.is_available():
+            return orig_update(
+                q, k, v, a, b, A_log, dt_bias, state, mask, use_kernel=True
             )
-            ys.append(y_c)
-            pos += c_len
-        return mx.concatenate(ys, axis=1), state
+        if mask is not None or a.ndim != 3 or q.shape[1] <= 8:
+            return orig_update(
+                q, k, v, a, b, A_log, dt_bias, state, mask, use_kernel=False
+            )
+        beta = mx.sigmoid(b)
+        # Compute log_g directly in FP32 without exp() -> log() underflow!
+        log_g = -mx.exp(A_log.astype(mx.float32)) * nn.softplus(
+            a.astype(mx.float32) + dt_bias.astype(mx.float32)
+        )
+        return _run_wy_chunked_from_logg(q, k, v, log_g, beta, state, cs)
 
     gd.gated_delta_ops = _chunked_gated_delta_ops
+    gd.gated_delta_update = _chunked_gated_delta_update
+    q35.gated_delta_update = _chunked_gated_delta_update
 
 
 @dataclass

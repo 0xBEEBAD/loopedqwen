@@ -212,8 +212,15 @@ def main():
             print("training warm-started 1-layer MTP head from scratch", flush=True)
 
         mtp.train()
-        opt = optim.AdamW(learning_rate=args.lr, weight_decay=0.01)
-        opt.init(mtp.trainable_parameters())
+        flat_init = dict(tree_flatten(mtp.trainable_parameters()))
+        nowd_keys = [k for k in flat_init if "norm" in k]
+        wd_keys = [k for k in flat_init if "norm" not in k]
+        opt_nowd = optim.AdamW(learning_rate=args.lr, weight_decay=0.0)
+        opt_wd = optim.AdamW(learning_rate=args.lr, weight_decay=0.01)
+        if nowd_keys:
+            opt_nowd.init({k: flat_init[k] for k in nowd_keys})
+        if wd_keys:
+            opt_wd.init({k: flat_init[k] for k in wd_keys})
 
         def mtp_loss_fn(mtp_mod: Qwen38MTPHead, h_in: mx.array, tok_in: mx.array, tgt_tok: mx.array, ref_idx: mx.array, ref_lp: mx.array):
             model.mtp = mtp_mod
@@ -264,11 +271,30 @@ def main():
                 agrees.append(float(agree.item()))
 
             scale = lr_at(step, args.steps)
-            opt.learning_rate = args.lr * scale
             cur_p = dict(tree_flatten(mtp.trainable_parameters()))
-            upd = opt.apply_gradients(accum, cur_p)
+            upd: Dict[str, mx.array] = {}
+            if nowd_keys:
+                opt_nowd.learning_rate = args.lr * scale
+                upd.update(
+                    opt_nowd.apply_gradients(
+                        {k: accum[k] for k in nowd_keys},
+                        {k: cur_p[k] for k in nowd_keys},
+                    )
+                )
+            if wd_keys:
+                opt_wd.learning_rate = args.lr * scale
+                upd.update(
+                    opt_wd.apply_gradients(
+                        {k: accum[k] for k in wd_keys},
+                        {k: cur_p[k] for k in wd_keys},
+                    )
+                )
             mtp.load_weights(list(upd.items()), strict=False)
-            mx.eval(mtp.trainable_parameters(), opt.state)
+            mx.eval(
+                mtp.trainable_parameters(),
+                *([opt_nowd.state] if nowd_keys else []),
+                *([opt_wd.state] if wd_keys else []),
+            )
             mx.clear_cache()
 
             print(

@@ -68,6 +68,65 @@ def decode_standard(model, tokens: mx.array, T: int, max_tokens: int, eos_ids: s
     return out_ids, finish, None
 
 
+def run_batch_depth(
+    model,
+    T: int,
+    work_items: list[tuple[int, list[int]]],
+    *,
+    max_tokens: int,
+    eos_ids: list[int],
+    think_end_seq: list[int] | None,
+    think_cap: int | None,
+    batch_size: int = 8,
+):
+    """Exact bit-identical continuous batching (prefill_batch_size=1 avoids DeltaNet padding leakage)."""
+    from mlx_lm.generate import BatchGenerator
+    from mlx_lm.sample_utils import make_sampler
+    from scripts.distill_coding_traces import BatchThinkCapProcessor
+
+    if not work_items:
+        return {}
+    model.cfg.num_passes = T
+    bg = BatchGenerator(
+        model,
+        max_tokens=max_tokens,
+        stop_tokens=[[t] for t in eos_ids],
+        sampler=make_sampler(temp=0.0),
+        completion_batch_size=min(batch_size, len(work_items)),
+        prefill_batch_size=1,
+    )
+    p_list = [p for _, p in work_items]
+    idx_list = [i for i, _ in work_items]
+    procs = (
+        [[BatchThinkCapProcessor(think_end_seq, think_cap)] for _ in p_list]
+        if (think_end_seq and think_cap)
+        else None
+    )
+    t0 = time.perf_counter()
+    uids = bg.insert(p_list, [max_tokens] * len(p_list), logits_processors=procs)
+    uid_to_idx = dict(zip(uids, idx_list))
+    uid_toks: dict[int, list[int]] = {u: [] for u in uids}
+    results: dict[int, tuple[list[int], str, float]] = {}
+    try:
+        while uid_to_idx:
+            resps = bg.next_generated()
+            if not resps:
+                break
+            for r in resps:
+                if r.uid not in uid_toks:
+                    continue
+                if r.finish_reason != "stop":
+                    uid_toks[r.uid].append(r.token)
+                if r.finish_reason is not None:
+                    i_idx = uid_to_idx.pop(r.uid)
+                    toks = uid_toks.pop(r.uid)
+                    results[i_idx] = (toks, r.finish_reason, time.perf_counter() - t0)
+    finally:
+        bg.close()
+        mx.clear_cache()
+    return results
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", default="models/Qwen3.8-27B-8bit")
@@ -78,11 +137,19 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=1536)
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--effort", choices=["low", "medium", "xhigh"], default="low")
-    ap.add_argument("--mtp", action="store_true", help="Decode using native MTP speculation")
+    ap.add_argument("--engine", choices=["batch", "standard", "mtp"], default="batch",
+                    help="batch (default, BatchGenerator continuous batching), standard (B=1), or mtp (B=1 speculative)")
+    ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--interleave-block", type=int, default=16,
+                    help="Interleave blocks of K items across all --passes for live paired scoreboards")
+    ap.add_argument("--mtp", action="store_true", help="Decode using native MTP speculation (sets --engine mtp)")
     ap.add_argument("--mtp-weights", default=None)
     ap.add_argument("--think-cap", type=int, default=1024)
     ap.add_argument("--tag", default="coding_eval")
+    ap.add_argument("--out", default=None, help="Explicit output directory (overrides --tag)")
     args = ap.parse_args()
+    if args.mtp:
+        args.engine = "mtp"
 
     from mlx_lm import load
 
@@ -117,9 +184,98 @@ def main():
         else None
     )
 
-    out_dir = Path("runs") / args.tag
+    out_dir = Path(args.out) if args.out else (Path("runs") / args.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / "coding_results.jsonl"
+
+    if args.engine == "batch":
+        done: dict[tuple[int, int], dict] = {}
+        wall_by_T = {T: 0.0 for T in passes}
+        toks_by_T = {T: 0 for T in passes}
+        with out_file.open("w", buffering=1) as fh:
+            for b_start in range(0, len(items), args.interleave_block):
+                b_end = min(len(items), b_start + args.interleave_block)
+                for T in passes:
+                    work = [
+                        (
+                            i,
+                            list(
+                                tok.apply_chat_template(
+                                    [{"role": "user", "content": items[i]["prompt"]}],
+                                    add_generation_prompt=True,
+                                    enable_thinking=bool(args.thinking),
+                                    reasoning_effort=args.effort,
+                                )
+                            ),
+                        )
+                        for i in range(b_start, b_end)
+                    ]
+                    t_blk = time.perf_counter()
+                    res = run_batch_depth(
+                        model,
+                        T,
+                        work,
+                        max_tokens=args.max_tokens,
+                        eos_ids=list(eos_ids),
+                        think_end_seq=think_end,
+                        think_cap=args.think_cap if args.thinking else None,
+                        batch_size=args.batch_size,
+                    )
+                    dt_blk = time.perf_counter() - t_blk
+                    blk_toks = sum(len(v[0]) for v in res.values())
+                    wall_by_T[T] += dt_blk
+                    toks_by_T[T] += blk_toks
+                    agg_tps = blk_toks / max(1e-6, dt_blk)
+                    for i in sorted(res):
+                        out_ids, finish, elapsed = res[i]
+                        text = tok.decode(out_ids)
+                        code = extract_candidate_code(text, args.thinking)
+                        passed = bool(code and run_code_tests(code, items[i]["tests"]))
+                        row = {
+                            "T": T,
+                            "i": i,
+                            "subtask": items[i]["subtask"],
+                            "passed": passed,
+                            "finish": finish,
+                            "tokens": len(out_ids),
+                            "seconds": elapsed,
+                            "tok_per_s": agg_tps,
+                            "mtp_accept": None,
+                        }
+                        done[(T, i)] = row
+                        fh.write(json.dumps(row) + "\n")
+                    t_done = [done[(T, j)] for j in range(b_end)]
+                    n_ok = sum(r["passed"] for r in t_done)
+                    print(
+                        f"  T={T} block {b_start+1}..{b_end}/{len(items)} pass@1={n_ok/len(t_done):.3f} "
+                        f"({agg_tps:.1f} tok/s)",
+                        flush=True,
+                    )
+            for T in passes:
+                rows_T = [done[(T, i)] for i in range(len(items))]
+                n_pass = sum(r["passed"] for r in rows_T)
+                caps = sum(r["finish"] == "length" for r in rows_T)
+                tot_tokens = sum(r["tokens"] for r in rows_T)
+                summary = {
+                    "summary": True,
+                    "T": T,
+                    "pass_at_1": n_pass / len(items),
+                    "passed": n_pass,
+                    "n": len(items),
+                    "cap_hits": caps,
+                    "thinking": args.thinking,
+                    "effort": args.effort if args.thinking else None,
+                    "engine": "batch",
+                    "batch_size": args.batch_size,
+                    "mtp": False,
+                    "mean_mtp_accept": None,
+                    "tok_per_item": tot_tokens / len(items),
+                    "sec_per_item": wall_by_T[T] / len(items),
+                    "effective_tok_per_s": toks_by_T[T] / max(1e-6, wall_by_T[T]),
+                }
+                fh.write(json.dumps(summary) + "\n")
+                print(json.dumps(summary), flush=True)
+        return
 
     with out_file.open("w", buffering=1) as fh:
         for T in passes:
