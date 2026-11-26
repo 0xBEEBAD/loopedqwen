@@ -26,11 +26,12 @@ Our local 3-Mac cluster (`M1 Ultra`, `M5 Max`, `M2 Max`) is actively running v2 
 - **AIME 2022–24 (`n=90`, `4k`):** `51.1% → 55.6%` (`+4.4 pp`, `-19%` cap hits at `T=3`).
 - **Single-stream speed (`mlx-serve` + calibrated BF16 MTP):** `36.7 tok/s` at `T=2` vs `37.1 tok/s` at `T=1` (`99%` parity).
 
-However, v2 exposed **four specific coding bottlenecks** that v3 directly fixes:
+However, v2 exposed **five specific coding bottlenecks** that v3 directly fixes:
 1. **Short training traces (`p50 = 650 tok`, `max = 1,650 tok`, `--seq-len 768`):** `data/distilled_coding.jsonl` (`1,941` rows) was far shorter than real multi-function debugging or hard competitive coding (`2k–12k` tokens).
-2. **SFT over-compression / premature stopping:** On `MBPP+ Direct` (`n=378`, thinking off), `T=2` cut tokens `-51%` and eliminated all `9` cap hits (`2.0×` faster), but dropped `-2.4 pp` (`77.5% → 75.1%`). On HumanEval+ and LiveCodeBench v6, several `T=1→T=2` losses stopped early without checking edge cases.
-3. **No execution feedback:** Pure SFT teaches token imitation/compression, not iterative self-debugging ("propose → mentally trace edge cases → spot off-by-one or TLE → fix").
-4. **Under-trained budget:** `600` steps (`~1,200` examples, `<1` epoch) was still actively converging (`loss: 1.07 → 0.21`).
+2. **No-think Direct style overwrite (`HumanEval+ Direct: 93.9% → 86.6% (-7.3 pp)`, `MBPP+ Direct: 77.5% → 75.1% (-2.4 pp)`):** Stock `Qwen3.8-27B` (`T=1`) scores `93.9%` on `HumanEval+ Direct` by writing `~250` tokens of brief inline comments/docstrings before returning. Training `v2` on `1,200` terse synthetic `data/coding_tasks.py` bare-code stubs (`40%` no-think, without KL anchoring on Direct coding steps) taught `T=2` to strip all inline reasoning (`858 → 61` tok, `416 → 86` tok) and miss subtle edge cases.
+3. **SFT churn without execution feedback (`MBPP+ Think: +10 / -9`, net `+0.3 pp`):** Pure next-token CE cannot distinguish a 1-character bug from a passing fix, causing symmetric churn (`10` fixed, `9` broken, `3` new cap hits) instead of clean asymmetric gains.
+4. **Over-weighted synthetic stubs:** `1,200` narrow synthetic `coding_tasks.py` examples biased the adapter away from diverse real-world Python prompts.
+5. **Under-trained budget:** `600` steps (`~1,200` examples, `<1` epoch) was still actively converging (`loss: 1.07 → 0.21`).
 
 ---
 
@@ -69,7 +70,10 @@ Target sequence lengths: **`1,500–6,000` tokens** (specifically addressing v2'
 ## 4. Three-Stage v3 Training Recipe
 
 ### Stage 1 — Long-Context SFT (`1,800` steps, warm-start from `ckpt_600`)
-Two curriculum phases using `train_loop.py` directly:
+Two curriculum phases using `train_loop.py` directly — **tuned from the latest `HumanEval+ Direct` & `MBPP+ Think` findings**:
+- **Shrink synthetic stubs (`--n-coding 200 --n-per-latent-task 200`):** Prevents template drift so `≥85%` of SFT comes from diverse real-world bug-fix, optimization, and on-policy Qwen3.8 traces.
+- **Protect Direct (no-`<think>`) accuracy (`--thinking-mix 0.80`, `--lam-kl 0.15`):** For the `20%` Direct steps, use **on-policy Stock `Qwen3.8-27B` (`T=1`) unit-test-verified completions** (preserving its `93.9%` docstring/inline-comment style) + Direct execution tracing — **never bare terse stubs** — and apply KL anchoring (`--lam-kl 0.15`, optionally enabled on all Direct steps inside `train_loop.py`) so `T=2` inherits Stock `T=1`'s `93.9%` Direct baseline.
+- **Gentler warm-start LR (`3e-5` / `1e-5` → `2e-5` / `7e-6`):** Reduces `+10 / -9` SFT churn while preserving `ckpt_600`'s zero-shot AIME scaling.
 
 **Phase 1A (`seq_len=2048`, `600` steps):**
 ```bash
@@ -78,10 +82,11 @@ python -u train_loop.py \
   --resume runs/v2_coder/ckpt_600.safetensors \
   --mtp-weights runs/v2_coder/model-mtp.safetensors \
   --code-data data/v3_bugopt/sft_train.jsonl \
+  --n-coding 200 --n-per-latent-task 200 \
   --steps 600 --grad-accum 2 --seq-len 2048 --delta-chunk-size 64 \
-  --lr 5e-5 --lora-lr 1.5e-5 \
-  --lam-kl 0.10 --lam-mtp 0.15 --lam-dflash 0.02 \
-  --thinking-mix 0.70 --ret-frac 0.20 --max-train-passes 4 \
+  --lr 3e-5 --lora-lr 1e-5 \
+  --lam-kl 0.15 --lam-mtp 0.15 --lam-dflash 0.02 \
+  --thinking-mix 0.80 --ret-frac 0.25 --max-train-passes 4 \
   --memory-limit-gb 75 --ckpt-every 150 --auto-resume \
   --out runs/v3_bugopt/stage1a_2k
 ```
@@ -93,18 +98,20 @@ python -u train_loop.py \
   --resume runs/v3_bugopt/stage1a_2k/ckpt_600.safetensors \
   --mtp-weights runs/v2_coder/model-mtp.safetensors \
   --code-data data/v3_bugopt/sft_train.jsonl \
+  --n-coding 200 --n-per-latent-task 200 \
   --steps 1200 --grad-accum 2 --seq-len 4096 --delta-chunk-size 128 \
-  --lr 3e-5 --lora-lr 1e-5 \
-  --lam-kl 0.10 --lam-mtp 0.15 --lam-dflash 0.02 \
-  --thinking-mix 0.70 --ret-frac 0.20 --max-train-passes 4 \
+  --lr 2e-5 --lora-lr 7e-6 \
+  --lam-kl 0.15 --lam-mtp 0.15 --lam-dflash 0.02 \
+  --thinking-mix 0.80 --ret-frac 0.25 --max-train-passes 4 \
   --memory-limit-gb 75 --ckpt-every 200 --auto-resume \
   --out runs/v3_bugopt/stage1b_4k
 ```
 *(Note: On 48 GB L40S or if 8-bit VJP is faster on H100, replace `--model Qwen/Qwen3.8-27B` with a local/HF 8-bit `Qwen3.8-27B-8bit` path after passing the 2-minute smoke test in Section 5.)*
 
-### Stage 2 — Execution-Verified RLVR (`GRPO / RLOO`, `200–400` steps)
-Implement `scripts/train_v3_rlvr.py` on top of `LoopedQwen38` starting from `runs/v3_bugopt/stage1b_4k/ckpt_1200.safetensors`:
-- **Problem pool:** `1,000–2,000` unit-tested bug-fix, optimization (`TLE → AC`), and medium/hard algorithmic problems (with strict subprocess CPU/RAM/timeout sandboxing).
+### Stage 2 — Execution-Verified RLVR (`GRPO / RLOO`, `200–400` steps) — **MANDATORY FOR v3**
+`MBPP+ Think` (`+10 / -9`) confirmed that pure SFT hits a variance ceiling on general coding. Stage 2 RLVR is what converts symmetric `+10 / -9` churn into asymmetric `+N / -0` accuracy gains:
+- Implement `scripts/train_v3_rlvr.py` on top of `LoopedQwen38` starting from `runs/v3_bugopt/stage1b_4k/ckpt_1200.safetensors`.
+- **Problem pool:** `1,000–2,000` unit-tested bug-fix, optimization (`TLE → AC`), and medium/hard algorithmic problems (with strict subprocess CPU/RAM/timeout sandboxing) — **include `25%` Direct (thinking OFF) prompts alongside `75%` `<think>` prompts** so GRPO explicitly recovers and surpasses Stock `T=1`'s `93.9%` Direct coding score!
 - **Group rollouts:** `G = 8` samples per prompt (`temp = 0.7`, `max_tokens = 4096`), alternating `T=2` (`70%`) and `T=3` (`30%`).
   - *Cost-saving option:* Pre-generate offline/iterated rollouts at **\$0** on the local 3-Mac cluster once v2 evals finish, or generate online on H100/H200.
 - **Reward function $R(y, T)$:**
@@ -179,8 +186,10 @@ Drop the trained `runs/v3_bugopt/` checkpoint + calibrated BF16 MTP into `script
 1. **100% bit-exact `T=1` parity** vs. stock `Qwen3.8-27B` (`scripts/verify_mlx_serve_parity.py`).
 2. **`T=2` MTP speed preserved:** `≥ 34 tok/s` single-stream on M5 Max (`≥ 3.2` accepts/round).
 3. **Clear coding & debugging win over v2 `ckpt_600`:**
-   - **MBPP+ Direct (`n=378`):** Recover the `-2.4 pp` dip → beat stock `77.5%` (`≥ 79%`) while keeping token savings.
-   - **HumanEval+ (`n=164`, `<think>`):** Maintain or beat `93.3%` (`≥ 93.3%`).
+   - **HumanEval+ Direct (`n=164`, thinking off):** Eliminate the `-7.3 pp` style-overwrite regression → match or beat stock `93.9%` (`≥ 94%`).
+   - **MBPP+ Direct (`n=378`, thinking off):** Recover the `-2.4 pp` dip → beat stock `77.5%` (`≥ 79%`) while keeping token savings.
+   - **MBPP+ Think (`n=378`):** Turn `+10 / -9` (`+0.3 pp`) SFT churn into a clean `+2–3 pp` win (`≥ 85%` vs stock `82.5%`).
+   - **HumanEval+ Think (`n=164`):** Maintain or beat `93.3%` (`≥ 93.3%`).
    - **LiveCodeBench v6 (`n=175`, `16k`):** Meaningful `+3–5 pp` gain over stock `T=1` and v2 `T=2`.
    - **Bug-fix / Optimization eval (DebugBench / PIE / SWE-bench Lite subset):** Clear `+5–10 pp` win over stock `T=1` at `T=2` and monotonic gain at `T=3`.
 4. **No math regression:** Preserve v2's zero-shot AIME 2024 scaling (`≥ 60%` at `T=2`, `≥ 63%` at `T=3`) and GPQA Diamond accuracy.
