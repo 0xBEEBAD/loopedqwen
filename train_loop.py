@@ -685,6 +685,7 @@ def main():
                     rem_p = 1.0 - ext_p
                     code_cut = ext_p + 0.54 * rem_p  # preserves 35/35/30 split when ext_p=0.35
                     encoded = None
+                    chosen_think = use_think
                     for _try in range(16):
                         r_pool = rng.random()
                         if ext_coding and r_pool < ext_p:
@@ -704,10 +705,12 @@ def main():
                             drop_truncated=args.drop_truncated,
                         )
                         if encoded is not None:
+                            chosen_think = cand_think
                             break
                         n_trunc_skips += 1
                     if encoded is None:
                         n_fallbacks += 1
+                        chosen_think = False
                         encoded = encode_supervised(
                             tok, rng.choice(latent_tasks), args.seq_len, enable_thinking=False
                         )
@@ -722,7 +725,7 @@ def main():
 
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
                 ref_idx = ref_top_lp = ref_taps = None
-                step_is_direct_sup = (not is_ret) and (not (bool(cand.get("reasoning")) if args.respect_item_thinking else use_think))
+                step_is_direct_sup = (not is_ret) and (not chosen_think)
                 if is_ret:
                     L = ids.shape[1]
                     l_slice = slice(max(0, L - args.kl_window), L)
@@ -870,9 +873,12 @@ def main():
                 print(f"  saved {p}", flush=True)
                 if args.post_ckpt_cmd:
                     import subprocess
-                    cmd = args.post_ckpt_cmd.format(ckpt=str(p))
-                    rc = subprocess.call(cmd, shell=True)
-                    print(f"  post-ckpt-cmd exited {rc}", flush=True)
+                    try:
+                        cmd = args.post_ckpt_cmd.replace("{ckpt}", str(p))
+                        rc = subprocess.call(cmd, shell=True)
+                        print(f"  post-ckpt-cmd exited {rc}", flush=True)
+                    except Exception as exc:
+                        print(f"  [warn] post-ckpt-cmd error (continuing training): {exc}", flush=True)
             if args.auto_resume and not args.dry_run and ((step + 1) % 10 == 0):
                 bundle: Dict[str, mx.array] = {
                     f"model.{k}": v for k, v in model.trainable_state().items()
