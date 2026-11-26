@@ -25,19 +25,14 @@
       <stop offset="0%" stop-color="#D97706"/>
       <stop offset="100%" stop-color="#F59E0B"/>
     </linearGradient>
-    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#059669"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
   </defs>
 
   <rect width="1200" height="675" fill="url(#bg)"/>
   <rect width="1200" height="675" fill="url(#glowCyan)"/>
   <rect width="1200" height="675" fill="url(#glowViolet)"/>
 
-  <!-- Header -->
   <rect x="44" y="34" width="11" height="11" rx="3" fill="#38BDF8"/>
-  <text x="66" y="44" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.8" fill="#38BDF8">MODEL-TO-MODEL BENCHMARK SCOREBOARD</text>
+  <text x="66" y="44" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.8" fill="#38BDF8">MODEL-TO-MODEL PUBLIC BENCHMARK SCOREBOARD</text>
   <text x="44" y="96" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC" letter-spacing="-0.6">Qwen3.8 Base vs. Looped v2 vs. Inkling-2-Mini</text>
 
   <rect x="44" y="120" width="16" height="16" rx="4" fill="#475569" stroke="#94A3B8" stroke-width="1.5"/>
@@ -65,7 +60,7 @@
 <text x="315.5" y="562" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#38BDF8">T=2 ★</text>
 <rect x="422" y="158" width="356" height="444" rx="16" fill="#11192E" stroke="#253459" stroke-width="1.2"/>
 <text x="446" y="196" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="23" font-weight="700" fill="#F8FAFC">GSM8K CoT</text>
-<text x="446" y="220" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">Math Reasoning</text>
+<text x="446" y="220" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">n=45 (Qwen) · n=500 (Inkling)</text>
 <rect x="446" y="236" width="308" height="32" rx="8" fill="#072B24" stroke="#34D399" stroke-opacity="0.5" stroke-width="1"/>
 <text x="600.0" y="257" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">+2.2 pp vs Qwen · +3.0 vs Inkling</text>
 <line x1="450" y1="534" x2="750" y2="534" stroke="#253459" stroke-width="1.5"/>
@@ -94,7 +89,6 @@
 <text x="1071.5" y="353.3" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="20" font-weight="800" fill="#A78BFA">63.3%</text>
 <text x="1071.5" y="562" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#A78BFA">T=3 ★</text>
 
-  <!-- Footer -->
   <line x1="44" y1="623" x2="1156" y2="623" stroke="#253459" stroke-width="1"/>
   <text x="44" y="651" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#94A3B8">Zoomed y-axes show exact pass@1 margins · Greedy (temp=0) · Base Inkling-2-Mini (3p)</text>
   <text x="1156" y="651" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="600" fill="#38BDF8">github.com/jasontitus/loopedqwen</text>

@@ -39,6 +39,9 @@
     <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
       <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#A78BFA"/>
     </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#FB7185"/>
+    </marker>
   </defs>
 
   <rect width="1400" height="780" fill="url(#bgGrad)"/>
@@ -47,9 +50,9 @@
 
   <!-- Header -->
   <rect x="48" y="34" width="10" height="10" rx="2.5" fill="#38BDF8"/>
-  <text x="68" y="43" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.6" fill="#38BDF8">END-TO-END LATENCY &amp; EFFICIENCY · BASE VS. LOOPED T=2</text>
+  <text x="68" y="43" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.6" fill="#38BDF8">END-TO-END LATENCY &amp; EFFICIENCY · PUBLIC BENCHMARKS ONLY</text>
   <text x="48" y="84" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="31" font-weight="700" fill="#F8FAFC" letter-spacing="-0.4">Twice the Core Depth — Yet Faster to Every Answer</text>
-  <text x="48" y="112" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Bars normalized to Base = 100% per benchmark so the exact wall-clock and token savings jump out immediately.</text>
+  <text x="48" y="112" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Bars normalized to Base = 100% per benchmark so exact wall-clock and token savings stand out cleanly.</text>
   <line x1="48" y1="130" x2="1352" y2="130" stroke="#243154" stroke-width="1"/>
 
   <rect x="48" y="148" width="14" height="14" rx="3" fill="#475569" stroke="#94A3B8" stroke-width="1.5"/>
@@ -59,23 +62,23 @@
 <rect x="48" y="184" width="636" height="456" rx="14" fill="#11182C" stroke="#243154" stroke-width="1"/>
 <text x="74" y="218" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" fill="#F8FAFC">Time to Answer (Seconds · Lower Is Better)</text>
 <text x="74" y="240" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">Single-stream end-to-end latency on Apple M5 Max (exact same server)</text>
-<text x="74" y="284" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">Coding Think</text>
-<text x="242" y="284" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">n=100 · +14.0 pp accuracy</text>
+<text x="74" y="284" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">MBPP+ Direct</text>
+<text x="242" y="284" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">n=378 · 0 vs 9 caps</text>
 <rect x="560" y="268" width="98" height="24" rx="12" fill="#064E3B" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
-<text x="609" y="284" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">4.5× faster</text>
+<text x="609" y="284" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">2.0× faster</text>
 <rect x="74" y="296" width="408.0" height="17" rx="4" fill="#475569"/>
-<text x="492.0" y="309" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">34.2s  Base</text>
-<rect x="74" y="318" width="90.7" height="19" rx="4" fill="url(#t2Grad)"/>
-<text x="174.7" y="332" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">7.6s  Looped T=2</text>
+<text x="492.0" y="309" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">2.71s  Base</text>
+<rect x="74" y="318" width="203.2" height="19" rx="4" fill="url(#t2Grad)"/>
+<text x="287.2" y="332" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">1.35s  Looped T=2</text>
 <line x1="70" y1="350" x2="662" y2="350" stroke="#1E2B4A" stroke-width="1"/>
 <text x="74" y="372" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">GSM8K CoT</text>
 <text x="242" y="372" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">n=45 · +2.2 pp accuracy</text>
 <rect x="560" y="356" width="98" height="24" rx="12" fill="#064E3B" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
 <text x="609" y="372" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">1.9× faster</text>
 <rect x="74" y="384" width="408.0" height="17" rx="4" fill="#475569"/>
-<text x="492.0" y="397" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">14.5s  Base</text>
-<rect x="74" y="406" width="211.0" height="19" rx="4" fill="url(#t2Grad)"/>
-<text x="295.0" y="420" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">7.5s  Looped T=2</text>
+<text x="492.0" y="397" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">10.7s  Base</text>
+<rect x="74" y="406" width="209.7" height="19" rx="4" fill="url(#t2Grad)"/>
+<text x="293.7" y="420" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">5.5s  Looped T=2</text>
 <line x1="70" y1="438" x2="662" y2="438" stroke="#1E2B4A" stroke-width="1"/>
 <text x="74" y="460" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">HumanEval+ (80×)</text>
 <text x="242" y="460" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">n=164 · +1.8 pp accuracy</text>
@@ -96,24 +99,24 @@
 <text x="480.3" y="596" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">88.4s  Looped T=2</text>
 <rect x="716" y="184" width="636" height="456" rx="14" fill="#11182C" stroke="#243154" stroke-width="1"/>
 <text x="742" y="218" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" fill="#F8FAFC">Why It’s Faster: Fewer Tokens to Solve</text>
-<text x="742" y="240" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">Recurrent depth thinks in hidden states instead of rambling in text</text>
-<text x="742" y="284" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">Coding Think</text>
-<text x="910" y="284" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">Cap hits: 14 → 0 (-100%)</text>
+<text x="742" y="240" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">Recurrent depth compresses reasoning into hidden states</text>
+<text x="742" y="284" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">MBPP+ Direct</text>
+<text x="910" y="284" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">Cap hits: 9 → 0 (-100%)</text>
 <rect x="1224" y="268" width="102" height="24" rx="12" fill="#0B2A3E" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1"/>
-<text x="1275" y="284" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">-78% tokens</text>
+<text x="1275" y="284" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">-51% tokens</text>
 <rect x="742" y="296" width="408.0" height="17" rx="4" fill="#475569"/>
-<text x="1160.0" y="309" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">1,269 tok</text>
-<rect x="742" y="318" width="89.4" height="19" rx="4" fill="url(#greenGrad)"/>
-<text x="841.4" y="332" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">278 tok</text>
+<text x="1160.0" y="309" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">100 tok</text>
+<rect x="742" y="318" width="199.9" height="19" rx="4" fill="url(#greenGrad)"/>
+<text x="951.9" y="332" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">49 tok</text>
 <line x1="738" y1="350" x2="1330" y2="350" stroke="#1E2B4A" stroke-width="1"/>
 <text x="742" y="372" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">GSM8K CoT</text>
 <text x="910" y="372" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">Cap hits: 0 → 0</text>
 <rect x="1224" y="356" width="102" height="24" rx="12" fill="#0B2A3E" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1"/>
 <text x="1275" y="372" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">-50% tokens</text>
 <rect x="742" y="384" width="408.0" height="17" rx="4" fill="#475569"/>
-<text x="1160.0" y="397" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">539 tok</text>
-<rect x="742" y="406" width="207.4" height="19" rx="4" fill="url(#greenGrad)"/>
-<text x="959.4" y="420" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">274 tok</text>
+<text x="1160.0" y="397" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#94A3B8">398 tok</text>
+<rect x="742" y="406" width="206.1" height="19" rx="4" fill="url(#greenGrad)"/>
+<text x="958.1" y="420" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">201 tok</text>
 <line x1="738" y1="438" x2="1330" y2="438" stroke="#1E2B4A" stroke-width="1"/>
 <text x="742" y="460" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#F8FAFC">HumanEval+ (80×)</text>
 <text x="910" y="460" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#64748B">Cap hits: 4 → 1 (-75%)</text>
@@ -134,10 +137,10 @@
 <text x="1143.8" y="596" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">3,243 tok</text>
 <rect x="48" y="658" width="1304" height="62" rx="12" fill="#162038" stroke="#0EA5E9" stroke-opacity="0.45" stroke-width="1.2"/>
 <text x="76" y="684" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="1.1" fill="#38BDF8">THE LATENCY BREAKTHROUGH</text>
-<text x="76" y="706" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="600" fill="#F8FAFC">Calibrated MTP keeps T=2 at <tspan fill="#38BDF8">36.7 tok/s</tspan> vs Base <tspan fill="#94A3B8">37.1 tok/s</tspan> (99% parity)  ×  <tspan fill="#34D399">18%–78% fewer thinking tokens</tspan>  =  <tspan fill="#34D399">Net Faster Answers</tspan></text>
+<text x="76" y="706" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="600" fill="#F8FAFC">Calibrated MTP keeps T=2 at <tspan fill="#38BDF8">36.7 tok/s</tspan> vs Base <tspan fill="#94A3B8">37.1 tok/s</tspan> (99% parity)  ×  <tspan fill="#34D399">4%–51% fewer tokens</tspan>  =  <tspan fill="#34D399">Net Faster Answers</tspan></text>
 
   <!-- Footer -->
   <line x1="48" y1="734" x2="1352" y2="734" stroke="#243154" stroke-width="1"/>
-  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">Apple M5 Max 128 GB · B=1 single-stream with calibrated BF16 MTP (3.57 accepts/round at T=2) · Identical serving stack</text>
+  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">Apple M5 Max 128 GB · B=1 single-stream with calibrated BF16 MTP (3.57 accepts/round at T=2) · 100% public suites</text>
   <text x="1352" y="758" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">github.com/jasontitus/loopedqwen</text>
 </svg>

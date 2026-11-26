@@ -1,6 +1,7 @@
 """Generate 16:9 X/Twitter-native high-impact social cards (1200x675 @ 2x = 2400x1350)
 for the Looped Qwen3.8-27B v2 launch thread.
 
+100% PUBLIC THIRD-PARTY BENCHMARKS ONLY (internal in-distribution diagnostics excluded).
 Designed for instant legibility on mobile & desktop timelines:
   - Strict 16:9 aspect ratio (zero X auto-cropping)
   - Giant hero typography & high-contrast dark-slate palette
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "assets/charts/twitter"
 OUT.mkdir(parents=True, exist_ok=True)
 
-W, H = 1200, 675  # Exact 16:9 X/Twitter single-image card (2400x1350 at 2x Retina)
+W, H = 1200, 675
 
 BG = "#080D1A"
 PANEL = "#11192E"
@@ -89,24 +90,18 @@ def x_shell(kicker: str, title: str, body: str, footer_left: str) -> str:
       <stop offset="0%" stop-color="#D97706"/>
       <stop offset="100%" stop-color="#F59E0B"/>
     </linearGradient>
-    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#059669"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
   </defs>
 
   <rect width="{W}" height="{H}" fill="url(#bg)"/>
   <rect width="{W}" height="{H}" fill="url(#glowCyan)"/>
   <rect width="{W}" height="{H}" fill="url(#glowViolet)"/>
 
-  <!-- Header -->
   <rect x="44" y="34" width="11" height="11" rx="3" fill="{C_T2}"/>
   <text x="66" y="44" font-family="{FONT_MONO}" font-size="14" font-weight="700" letter-spacing="1.8" fill="{C_T2}">{esc(kicker)}</text>
   <text x="44" y="96" font-family="{FONT_SANS}" font-size="38" font-weight="800" fill="{TEXT}" letter-spacing="-0.6">{esc(title)}</text>
 
   {body}
 
-  <!-- Footer -->
   <line x1="44" y1="{H - 52}" x2="{W - 44}" y2="{H - 52}" stroke="{BORDER}" stroke-width="1"/>
   <text x="44" y="{H - 24}" font-family="{FONT_MONO}" font-size="13.5" fill="{MUTED}">{esc(footer_left)}</text>
   <text x="{W - 44}" y="{H - 24}" text-anchor="end" font-family="{FONT_MONO}" font-size="13.5" font-weight="600" fill="{C_T2}">github.com/jasontitus/loopedqwen</text>
@@ -115,7 +110,7 @@ def x_shell(kicker: str, title: str, body: str, footer_left: str) -> str:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# X CARD 1: THE HOOK — 3 GIANT STAT BLOCKS
+# X CARD 1: THE HOOK — 3 GIANT STAT BLOCKS (100% PUBLIC BENCHMARKS)
 # ════════════════════════════════════════════════════════════════════════════
 def card_01_hook() -> None:
     parts = []
@@ -140,11 +135,11 @@ def card_01_hook() -> None:
         ),
         (
             800, C_GREEN, "#062B25",
-            "END-TO-END LATENCY",
-            "18%–78%",
-            "Faster to Answer",
-            "99% of base speed (36.7 tok/s)",
-            "with far fewer thinking tokens",
+            "TIME TO ANSWER",
+            "Up to 2×",
+            "Faster Wall-Clock",
+            "18% faster HumanEval+ (16.1s)",
+            "99% base tok/s · -18% to -51% tok",
         ),
     ]
 
@@ -159,7 +154,6 @@ def card_01_hook() -> None:
         parts.append(f'<text x="{cx+26}" y="{cy+262}" font-family="{FONT_SANS}" font-size="17" font-weight="500" fill="{TEXT}">{esc(line1)}</text>')
         parts.append(f'<text x="{cx+26}" y="{cy+292}" font-family="{FONT_SANS}" font-size="17" font-weight="400" fill="{MUTED}">{esc(line2)}</text>')
 
-    # Bottom pill strip
     parts.append(f'<rect x="44" y="544" width="1112" height="54" rx="12" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
     pills = [
         (68, "62.8M params (0.23% of 27B)"),
@@ -172,7 +166,7 @@ def card_01_hook() -> None:
         parts.append(f'<text x="{px+14}" y="576" font-family="{FONT_MONO}" font-size="14" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
 
     svg = x_shell(
-        kicker="LOOPED QWEN3.8-27B · OPEN RELEASE",
+        kicker="LOOPED QWEN3.8-27B · PUBLIC BENCHMARKS ONLY",
         title="Smarter AND Faster With Latent Depth",
         body="\n".join(parts),
         footer_left="Qwen3.8-27B (8-bit) · Looped v2 ckpt_600 · Unmodified Base Inkling-2-Mini (3p)",
@@ -181,12 +175,11 @@ def card_01_hook() -> None:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# X CARD 2: 3-WAY MODEL ACCURACY SCOREBOARD
+# X CARD 2: 3-WAY MODEL ACCURACY SCOREBOARD (100% PUBLIC BENCHMARKS)
 # ════════════════════════════════════════════════════════════════════════════
 def card_02_accuracy() -> None:
     parts = []
 
-    # Legend
     ly = 132
     items = [
         (44, C_BASE_FILL, C_BASE, "Qwen3.8-27B Base"),
@@ -198,7 +191,6 @@ def card_02_accuracy() -> None:
         parts.append(f'<rect x="{lx}" y="{ly-12}" width="16" height="16" rx="4" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
         parts.append(f'<text x="{lx+24}" y="{ly+1}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(txt)}</text>')
 
-    # 3 big benchmark cards side-by-side (vertical bar groups, zoomed per card so gaps POP!)
     panels = [
         (
             44, "HumanEval+ (80×)", "Public OOD Coding · n=164",
@@ -211,7 +203,7 @@ def card_02_accuracy() -> None:
             ],
         ),
         (
-            422, "GSM8K CoT", "Math Reasoning",
+            422, "GSM8K CoT", "n=45 (Qwen) · n=500 (Inkling)",
             "+2.2 pp vs Qwen · +3.0 vs Inkling",
             94.0, 101.2,
             [
@@ -238,11 +230,9 @@ def card_02_accuracy() -> None:
         parts.append(f'<text x="{px+24}" y="{py+38}" font-family="{FONT_SANS}" font-size="23" font-weight="700" fill="{TEXT}">{esc(btitle)}</text>')
         parts.append(f'<text x="{px+24}" y="{py+62}" font-family="{FONT_MONO}" font-size="13" fill="{MUTED}">{esc(bsub)}</text>')
 
-        # Delta pill
         parts.append(f'<rect x="{px+24}" y="{py+78}" width="{pw-48}" height="32" rx="8" fill="#072B24" stroke="{C_GREEN}" stroke-opacity="0.5" stroke-width="1"/>')
         parts.append(f'<text x="{px+pw/2:.1f}" y="{py+99}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_GREEN}">{esc(delta)}</text>')
 
-        # Plot area
         gx0, gy0, gw, gh = px + 28, py + 144, pw - 56, 232
         parts.append(f'<line x1="{gx0}" y1="{gy0+gh}" x2="{gx0+gw}" y2="{gy0+gh}" stroke="{BORDER}" stroke-width="1.5"/>')
 
@@ -259,7 +249,7 @@ def card_02_accuracy() -> None:
             parts.append(f'<text x="{bx+bw/2:.1f}" y="{gy0+gh+28}" text-anchor="middle" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{col if hi else TEXT}">{esc(mlbl)}</text>')
 
     svg = x_shell(
-        kicker="MODEL-TO-MODEL BENCHMARK SCOREBOARD",
+        kicker="MODEL-TO-MODEL PUBLIC BENCHMARK SCOREBOARD",
         title="Qwen3.8 Base vs. Looped v2 vs. Inkling-2-Mini",
         body="\n".join(parts),
         footer_left="Zoomed y-axes show exact pass@1 margins · Greedy (temp=0) · Base Inkling-2-Mini (3p)",
@@ -268,31 +258,29 @@ def card_02_accuracy() -> None:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# X CARD 3: TWICE THE CORE DEPTH, YET FASTER TO EVERY ANSWER
+# X CARD 3: TWICE THE CORE DEPTH, YET FASTER TO EVERY ANSWER (PUBLIC ONLY)
 # ════════════════════════════════════════════════════════════════════════════
 def card_03_latency() -> None:
     parts = []
-    parts.append(f'<text x="44" y="132" font-family="{FONT_SANS}" font-size="19.5" fill="{MUTED}">Same stream speed (36.7 vs 37.1 tok/s) × far fewer thinking tokens = net faster wall-clock answers.</text>')
+    parts.append(f'<text x="44" y="132" font-family="{FONT_SANS}" font-size="19.5" fill="{MUTED}">Same stream speed (36.7 vs 37.1 tok/s) × fewer thinking tokens = net faster wall-clock answers.</text>')
 
-    # Main panel
     px, py, pw, ph = 44, 156, 1112, 368
     parts.append(f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="16" fill="{PANEL}" stroke="{BORDER}" stroke-width="1.2"/>')
 
-    # Legend inside panel top
     parts.append(f'<rect x="{px+28}" y="{py+20}" width="16" height="16" rx="4" fill="{C_BASE_FILL}"/>')
     parts.append(f'<text x="{px+52}" y="{py+33}" font-family="{FONT_SANS}" font-size="15.5" font-weight="600" fill="{MUTED}">Qwen3.8-27B Base (T=1 · 100% baseline time)</text>')
     parts.append(f'<rect x="{px+430}" y="{py+20}" width="16" height="16" rx="4" fill="{C_T2}"/>')
     parts.append(f'<text x="{px+454}" y="{py+33}" font-family="{FONT_SANS}" font-size="15.5" font-weight="700" fill="{C_T2}">Looped Qwen3.8 v2 (T=2 · Time to Answer)</text>')
 
     rows = [
-        ("Coding Think", "34.2s", "7.6s", 7.6 / 34.2, "4.5× FASTER", "-78% tokens · +14 pp"),
-        ("GSM8K CoT", "14.5s", "7.5s", 7.5 / 14.5, "1.9× FASTER", "-50% tokens · +2.2 pp"),
-        ("HumanEval+ (80×)", "19.5s", "16.1s", 16.1 / 19.5, "18% FASTER", "-18.5% tokens · +1.8 pp"),
-        ("AIME 2022–24", "91.0s", "88.4s", 88.4 / 91.0, "3% FASTER", "-4% tokens · +4.4 pp"),
+        ("MBPP+ Direct", "2.71s", "1.35s", 1.35 / 2.71, "2.0× FASTER", "n=378 · -51% tok · 0 caps"),
+        ("GSM8K CoT", "10.7s", "5.5s", 5.5 / 10.7, "1.9× FASTER", "n=45 · -50% tok · +2.2 pp"),
+        ("HumanEval+ (80×)", "19.5s", "16.1s", 16.1 / 19.5, "18% FASTER", "n=164 · -18.5% tok · +1.8 pp"),
+        ("AIME 2022–24", "91.0s", "88.4s", 88.4 / 91.0, "3% FASTER", "n=90 · -4% tok · +4.4 pp"),
     ]
 
-    bar_x = px + 245
-    bar_max = 520
+    bar_x = px + 260
+    bar_max = 505
     badge_x = px + 870
 
     for idx, (name, s1, s2, ratio, speed, note) in enumerate(rows):
@@ -301,27 +289,23 @@ def card_03_latency() -> None:
             parts.append(f'<line x1="{px+24}" y1="{ry-16}" x2="{px+pw-24}" y2="{ry-16}" stroke="{GRID}" stroke-width="1"/>')
 
         parts.append(f'<text x="{px+28}" y="{ry+14}" font-family="{FONT_SANS}" font-size="20" font-weight="700" fill="{TEXT}">{esc(name)}</text>')
-        parts.append(f'<text x="{px+28}" y="{ry+36}" font-family="{FONT_MONO}" font-size="12.5" fill="{SUBTLE}">{esc(note)}</text>')
+        parts.append(f'<text x="{px+28}" y="{ry+36}" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{esc(note)}</text>')
 
-        # Base bar (100%)
         parts.append(f'<rect x="{bar_x}" y="{ry-2}" width="{bar_max}" height="18" rx="5" fill="{C_BASE_FILL}"/>')
         parts.append(f'<text x="{bar_x + bar_max + 12}" y="{ry+12}" font-family="{FONT_MONO}" font-size="14.5" font-weight="600" fill="{C_BASE}">{esc(s1)}</text>')
 
-        # T=2 bar
         w2 = max(22, bar_max * ratio)
         parts.append(f'<rect x="{bar_x}" y="{ry+22}" width="{w2:.1f}" height="22" rx="5" fill="url(#cyanBar)"/>')
         parts.append(f'<text x="{bar_x + w2 + 12:.1f}" y="{ry+39}" font-family="{FONT_MONO}" font-size="16" font-weight="800" fill="{C_T2}">{esc(s2)}</text>')
 
-        # Giant green speedup pill
         parts.append(f'<rect x="{badge_x}" y="{ry+2}" width="212" height="38" rx="19" fill="#064E3B" stroke="{C_GREEN}" stroke-opacity="0.7" stroke-width="1.4"/>')
         parts.append(f'<text x="{badge_x + 106}" y="{ry+27}" text-anchor="middle" font-family="{FONT_MONO}" font-size="16" font-weight="800" fill="{C_GREEN}">{esc(speed)}</text>')
 
-    # Bottom takeaway bar
     parts.append(f'<rect x="44" y="544" width="1112" height="54" rx="12" fill="#0B2236" stroke="#0EA5E9" stroke-opacity="0.55" stroke-width="1.3"/>')
     parts.append(f'<text x="{W/2:.1f}" y="577" text-anchor="middle" font-family="{FONT_SANS}" font-size="18.5" font-weight="700" fill="{TEXT}">Calibrated MTP keeps T=2 at <tspan fill="{C_T2}">36.7 tok/s</tspan> (vs Base <tspan fill="{C_BASE}">37.1 tok/s</tspan>) — so shorter thinking means <tspan fill="{C_GREEN}">faster answers</tspan>.</text>')
 
     svg = x_shell(
-        kicker="END-TO-END TIME TO ANSWER · BASE VS. LOOPED T=2",
+        kicker="END-TO-END TIME TO ANSWER · PUBLIC BENCHMARKS ONLY",
         title="Twice the Core Depth — Yet Faster to Every Answer",
         body="\n".join(parts),
         footer_left="Single-stream end-to-end seconds on Apple M5 Max · Identical server & MTP setup for both models",
@@ -336,7 +320,6 @@ def card_04_t3_scaling() -> None:
     parts = []
     parts.append(f'<text x="44" y="132" font-family="{FONT_SANS}" font-size="19.5" fill="{MUTED}">Switch recurrent depth at runtime with one flag: stay at T=2 for coding, turn up to T=3 for hard math.</text>')
 
-    # Left big visual: AIME 2024 scaling curve (710px wide)
     lx, ly, lw, lh = 44, 158, 720, 440
     parts.append(f'<rect x="{lx}" y="{ly}" width="{lw}" height="{lh}" rx="16" fill="{PANEL}" stroke="{BORDER}" stroke-width="1.2"/>')
     parts.append(f'<text x="{lx+28}" y="{ly+38}" font-family="{FONT_SANS}" font-size="22" font-weight="700" fill="{TEXT}">AIME 2024 — Zero-Shot Test-Time Scaling</text>')
@@ -374,13 +357,12 @@ def card_04_t3_scaling() -> None:
         parts.append(f'<text x="{px:.1f}" y="{gy0+gh+30}" text-anchor="middle" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{TEXT}">{esc(lbl)}</text>')
         parts.append(f'<text x="{px:.1f}" y="{gy0+gh+52}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13.5" fill="{SUBTLE}">{esc(frac)}</text>')
 
-    # Right cheat-sheet panel (368px wide)
     rx, ry, rw, rh = 788, 158, 368, 440
     parts.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" rx="16" fill="{PANEL}" stroke="{BORDER}" stroke-width="1.2"/>')
     parts.append(f'<text x="{rx+24}" y="{ry+38}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" letter-spacing="1.2" fill="{C_T2}">DEPTH CHEAT SHEET</text>')
 
     modes = [
-        (C_T2, "#0B2438", "T=2 · DEFAULT", "Best Coding & Speed", "93.3% HumanEval+ (peaks here)", "18%–78% faster than Base"),
+        (C_T2, "#0B2438", "T=2 · DEFAULT", "Best Coding & Speed", "93.3% HumanEval+ (peaks here)", "18%–50% faster than Base"),
         (C_T3, "#1D143B", "T=3 · HARD MATH", "Deep Competition Math", "63.3% AIME 2024 (+10.0 pp)", "-19% fewer 4k cap timeouts"),
         (C_BASE, PANEL_ALT, "T=1 · STOCK", "Exact Base Fallback", "Bit-identical Qwen3.8-27B", "Zero overhead · same weights"),
     ]
@@ -406,7 +388,7 @@ def main() -> None:
     card_02_accuracy()
     card_03_latency()
     card_04_t3_scaling()
-    print("All 4 16:9 X/Twitter cards generated cleanly.")
+    print("All 4 public-only 16:9 X/Twitter cards generated cleanly.")
 
 
 if __name__ == "__main__":

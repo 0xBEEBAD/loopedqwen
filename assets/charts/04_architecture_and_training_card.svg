@@ -39,6 +39,9 @@
     <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
       <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#A78BFA"/>
     </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#FB7185"/>
+    </marker>
   </defs>
 
   <rect width="1400" height="780" fill="url(#bgGrad)"/>
@@ -104,8 +107,8 @@
 <text x="1052" y="562" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">90.2%  (148/164)</text>
 <line x1="68" y1="579" x2="1332" y2="579" stroke="#1E2B4A" stroke-width="1"/>
 <text x="76" y="605" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">GSM8K Accuracy</text>
-<text x="368" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">97.8%  (539 tok/item)</text>
-<text x="676" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">100.0%  (274 tok/item · -50% tok)</text>
+<text x="368" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">97.8%  (398 tok, n=45)</text>
+<text x="676" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">100.0%  (201 tok · -50% tok, n=45)</text>
 <text x="1052" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">97.0%  (485/500)</text>
 <line x1="68" y1="622" x2="1332" y2="622" stroke="#1E2B4A" stroke-width="1"/>
 <text x="76" y="648" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">AIME 2024 (4k, Zero-Shot)</text>
@@ -115,11 +118,11 @@
 <line x1="68" y1="665" x2="1332" y2="665" stroke="#1E2B4A" stroke-width="1"/>
 <text x="76" y="691" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Single-Stream Speed &amp; Latency</text>
 <text x="368" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">37.1 tok/s · Baseline time</text>
-<text x="676" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">36.7 tok/s (99%) · 18%–78% faster</text>
+<text x="676" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">36.7 tok/s (99%) · 3%–50% faster</text>
 <text x="1052" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#64748B">Running overnight</text>
 
   <!-- Footer -->
   <line x1="48" y1="734" x2="1352" y2="734" stroke="#243154" stroke-width="1"/>
-  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">All evaluations greedy (temp=0) · Unmodified Base Inkling-2-Mini snapshot ed40e7da · Full 8-benchmark grid updating overnight</text>
+  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">All evaluations greedy (temp=0) · Public benchmarks only · Unmodified Base Inkling-2-Mini snapshot ed40e7da</text>
   <text x="1352" y="758" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">github.com/jasontitus/loopedqwen</text>
 </svg>
