@@ -35,14 +35,14 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 > - **LiveCodeBench v6 (`n=60`):** Finished items passed at **`36/37` (`97.3%`)** at `T=1` and **`42/50` (`84.0%`)** at `T=2` (`23` vs `10` items hit `24k` cap)!
 > - **GPQA Diamond (`n=60`):** Finished items passed at **`48/48` (`100.0%`)** at `T=1` (`12` caps) and **`52/60` (`86.7%`)** at `T=2` (`0` caps)!
 
-| Benchmark *(Official Qwen3.8 Thinking: `temp=1.0, top_p=0.95, top_k=20, effort=xhigh`)* | Official `Qwen3.8-27B` Card |Finished-Only Pass Rate *(`≤24k`)* | Stock `T=1` @ `64k` / `80k` | **Looped v3 `T=2`** @ `64k` / `80k` *(Stage 1A)* | **Looped v3 `T=3`** @ `64k` / `80k` *(Stage 1A)* |
+| Benchmark *(Official Qwen3.8 Thinking: `temp=1.0, top_p=0.95, top_k=20, effort=xhigh`)* | Official `Qwen3.8-27B` Card | Finished-Only Pass Rate *(`≤24k`)* | Stock `T=1` @ `64k` / `80k` | **Looped v3 `T=2`** @ `64k` / `80k` *(Stage 1A — DONE!)* | **Looped v3 `T=3`** @ `64k` / `80k` *(Stage 1A)* |
 |---|---:|---:|---:|---:|---:|
-| **AIME 2025 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 18/20 (90.0%)`<br>`T=2: 20/21 (95.2%)`<br>`T=3: 20/20 (100.0%)` | *running (`10` capped items → `80k`)* | *running (`9` capped items → `80k`)* | *running (`10` capped items → `80k`)* |
-| **AIME 2024 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 13/13 (100.0%)`<br>`T=2: 16/16 (100.0%)` | *running (`H200 80k`)* | *running (`H200 80k`)* | *running (`H200 80k`)* |
-| **LiveCodeBench v6 (`n=60` strat., `64k` / `80k` cap)** | `90.3%` *(full `n=175`)* | `T=1: 36/37 (97.3%)`<br>`T=2: 42/50 (84.0%)` | *running (`23` capped items → `80k`)* | *running (`10` capped items → `80k`)* | *(scheduled for final v3 full run)* |
+| **AIME 2025 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 18/20 (90.0%)`<br>`T=2: 20/21 (95.2%)`<br>`T=3: 20/20 (100.0%)` | *running (`10` capped items → `80k`)* | **`64k`: `27/30` (`90.0%`, `2` caps)**<br>**`80k`: `29/30` (`96.7%`, `1` cap, `15,104` tok)** | *running (`10` capped items → `80k`)* |
+| **AIME 2024 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 13/13 (100.0%)`<br>`T=2: 16/16 (100.0%)` | *running (`H200 80k`)* | **`64k`: `29/30` (`96.7%`, `0` caps)**<br>**`80k`: `29/30` (`96.7%`, `0` caps, `11,131` tok)** | *running (`H200 80k`)* |
+| **LiveCodeBench v6 (`n=60` strat., `64k` / `80k` cap)** | `90.3%` *(full `n=175`)* | `T=1: 36/37 (97.3%)`<br>`T=2: 42/50 (84.0%)` | *running (`23` capped items → `80k`)* | **`64k`: `47/60` (`78.3%`, `3` caps)**<br>**`80k`: `48/60` (`80.0%`, `2` caps, `12,724` tok)** | *(scheduled for final v3 full run)* |
 | **GPQA Diamond (`n=60`, `64k` / `80k` cap)** | `89.2%` *(full `n=198`)* | `T=1: 48/48 (100.0%)`<br>`T=2: 52/60 (86.7%)` | *running (`12` capped items → `80k`)* | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | *(scheduled for final v3 full run)* |
-| **HumanEval+ Think (`n=164`, helper-scope fixed)** | — | — | *verifying (`H200`)* | *verifying (`H200`)* | *(scheduled for final v3 full run)* |
-| **HumanEval+ Direct (`n=164`, helper-scope fixed)** | — | — | *verifying (`H200`)* | *verifying (`H200`)* | *(scheduled for final v3 full run)* |
+| **HumanEval+ Think (`n=164`, helper-scope fixed)** | — | — | *running (`H200`)* | **`133/164` (`81.1%`, `1` cap, `767` tok)** | *(scheduled for final v3 full run)* |
+| **HumanEval+ Direct (`n=164`, helper-scope fixed)** | — | — | *running (`H200`)* | **`130/164` (`79.3%`, `3` caps, `227` tok)** | *(scheduled for final v3 full run)* |
 
 ---
 

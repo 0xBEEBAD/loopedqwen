@@ -171,6 +171,11 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
             for jf in sorted(prev_p.glob("*_T*.jsonl")):
                 scp_to(host, port, str(jf), f"/workspace/loopedqwen/runs/v3_bugopt/vllm_eval_stage1a_600/{jf.name}")
 
+        if local_out.exists():
+            ssh_run(host, port, f"mkdir -p /workspace/loopedqwen/{args.local_out}", timeout_s=20)
+            for jf in sorted(local_out.glob("*_T*.jsonl")):
+                scp_to(host, port, str(jf), f"/workspace/loopedqwen/{args.local_out}/{jf.name}")
+
         max_secs = args.max_mins * 60
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail

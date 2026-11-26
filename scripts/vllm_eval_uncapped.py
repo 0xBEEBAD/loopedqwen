@@ -260,8 +260,8 @@ def run_worker_depth(
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
     max_model_len = max(cap_tokens + 4096, 69632)
     if vram_gb >= 130.0:
-        max_num_seqs = 20 if T >= 3 else 24
-        gpu_mem_util = 0.93
+        max_num_seqs = 24 if T >= 3 else 28
+        gpu_mem_util = 0.97
     elif vram_gb >= 75.0:
         # 80 GB fallback: cap context to 67,584 and concurrency to 6
         max_model_len = min(max_model_len, 68608)
@@ -368,6 +368,8 @@ def run_worker_depth(
     gen_results: Dict[Tuple[str, int], dict] = {}
     dt_all = 0.0
     if pending_jobs:
+        # Longest-Job-First: schedule 80k-cap prompts at t=0 so stragglers never wait behind short prompts
+        pending_jobs.sort(key=lambda j: -int(j[4].max_tokens))
         print(
             f"\n>>> [vLLM-80k T={T}] Generating {len(pending_jobs)} combined long-horizon sequences "
             f"(cap={cap_tokens}) across {len(active_suites)} suites ...",
