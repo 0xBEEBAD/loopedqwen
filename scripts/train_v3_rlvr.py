@@ -141,12 +141,12 @@ load_general_plugins()
 assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
 data = json.loads(open(in_path).read())
 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-max_num_seqs = 96 if vram_gb >= 110 else 48
+max_num_seqs = 64 if vram_gb >= 110 else 24
 kw = dict(
     model=data["model"],
     dtype="bfloat16",
-    max_model_len=8192,
-    gpu_memory_utilization=0.91,
+    max_model_len=6144,
+    gpu_memory_utilization=0.93,
     max_num_seqs=max_num_seqs,
     enable_prefix_caching=True,
     additional_config={"gdn_prefill_backend": "triton"},

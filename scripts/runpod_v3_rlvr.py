@@ -244,7 +244,7 @@ echo "================ ALL STAGE 2 RLVR + STAGE 3 MTP COMPLETE ================"
             try:
                 out = subprocess.check_output(
                     [
-                        "ssh", "-i", str(Path.home() / ".ssh/id_ed25519"), "-p", str(port),
+                        "ssh", "-4", "-i", str(Path.home() / ".ssh/id_ed25519"), "-p", str(port),
                         "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                         "-o", "ConnectTimeout=15", f"root@{host}",
                         "if [ -f /workspace/rlvr.rc ]; then echo DONE:$(cat /workspace/rlvr.rc); fi; tail -n 4 /workspace/rlvr.log 2>/dev/null || true",
