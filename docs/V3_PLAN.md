@@ -223,7 +223,8 @@ Drop the trained `runs/v3_bugopt/` checkpoint + calibrated BF16 MTP into `script
    - Folds in all 4 Stage 1A eval fixes: `--kl-on-all` (`--lam-kl 0.20`), `--match-effort-to-len`, `--t2-prob 0.65`, and `sft_train_4k_curated.jsonl` (drops `<550`-char synthetic `<think>` templates; `2×` upsamples verified Qwen3.8 Direct coding traces; `--ext-coding-frac 0.95`).
 2. **Stage 2 — vLLM-Accelerated Outcome-Verified RLVR (`250` steps, `~1.3 hrs`, `~$5–$6`):**
    - Generates group rollouts (`G=8`) on `rlvr_pool.jsonl` + multi-condition bug-repair tasks at `1,200+ tok/s` via `vllm_looped_qwen38` (~18 min rollout generation vs. ~8 hrs in MLX-CUDA), then updates `LoopedQwen38` on unit-test-verified `T=2 > T=1` wins (`75%` `<think>` + `25%` Direct).
-3. **Stage 3 — BF16 MTP Drafter Alignment (`400` steps, `~0.5 hrs`, `~$2`) + Full vLLM Scorecard (`~1.25 hrs`, `~$9–$11`):**
-   - Re-calibrates `model-mtp.safetensors` for `mlx-serve` local deployment and runs the **full 100% un-subsampled public benchmark grid** (`AIME 25 64k`, `LCB v6 n=175 32k`, `GPQA n=198 32k`, `HE+`, `MBPP+`, `HumanEvalFix`, `MMLU-Pro`) in ~1.25 hours instead of 3 days on local Macs.
-   - **Total Remaining ETA & Cost:** **~5.0–5.5 hours end-to-end**, **~$23–$29 total** (within existing RunPod balance).
-4. **No math regression:** Preserve v2's zero-shot AIME 2024 scaling (`≥ 60%` at `T=2`, `≥ 63%` at `T=3`) and GPQA Diamond accuracy.
+3. **Stage 3 — BF16 MTP Drafter Alignment (`400` steps, `~0.5 hrs`, `~$2`) + Final Full External-Settings `64k`/`80k` Scorecard (`~1.8–2.2 hrs`, `~$14–$18`):**
+   - Re-calibrates `model-mtp.safetensors` for `mlx-serve` local deployment.
+   - Runs **`scripts/vllm_eval_uncapped.py --mode full-external --passes 1,2,3`** comparing **unmodified Stock `Qwen/Qwen3.8-27B` (`T=1`)** vs **Final v3 Adapter at `T=2` AND `T=3`** across **100% un-subsampled external benchmarks** under Qwen's official sampling & high output caps (`temp=1.0, top_p=0.95, top_k=20, effort=xhigh`, `max_tokens=81,920` reporting both `64k` and `80k` caps): `AIME 2024` (`n=30`), `AIME 2025` (`n=30`), `LiveCodeBench v6` (`n=175`), `GPQA Diamond` (`n=198`), `MMLU-Pro` (`n=500`), `HumanEval+` (`n=164` Think & Direct), `MBPP+` (`n=378` Think & Direct), and `HumanEvalFix` (`n=164`).
+   - **Total Remaining ETA & Cost:** **~5.5–6.0 hours end-to-end**, **~$28–$35 total** (within existing RunPod balance).
+4. **No math regression:** Preserve and extend zero-shot AIME 2024/2025 scaling at both `T=2` and `T=3` (`90+%` uncapped regime) and GPQA Diamond accuracy (`~87–90%`).

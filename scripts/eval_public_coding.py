@@ -62,6 +62,8 @@ def grade_humaneval_plus(item: dict, code: Optional[str], timeout_s: float = 8.0
     if f"def {ep}" in code:
         full_src = (
             "from typing import *\nimport math, re, collections, heapq, bisect, itertools, functools\n"
+            + item["prompt"]
+            + "\n    pass\n\n"
             + code
             + "\n\n"
             + item["test"]

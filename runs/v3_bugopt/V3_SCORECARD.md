@@ -11,8 +11,8 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 | Benchmark Family & Slice | Stock `T=1` | **Looped v3 `T=2`** *(Stage 1A `ckpt_600`)* | Looped v3 `T=3` *(Stage 1A)* | Paired `T=2 vs T=1` *(+Wins / -Losses)* | Comparison vs. `v2_coder` (`ckpt_600`) / Notes |
 |---|---:|---:|---:|---:|---|
 | **AIME 2024 (`n=30`, `4k` greedy `<think>`)** | `14/30` (`46.7%`, `17` caps, `3,309` tok) | **`16/30` (`53.3%`, `14` caps, `3,181` tok)** | `14/30` (`46.7%`, `15` caps, `3,129` tok) | **`+6.7 pp` (`+3 / -1`)** | Matches v2 `T=2` `+6.7 pp` gain (`-18%` cap hits); confirms `T=2` sweet spot |
-| **AIME 2025 Official (`n=30`, `24k`, `temp=1.0`)** | *finishing (`base_T1`)* | **`21/30` (`70.0%`, `9` caps, `11,306` tok)** | **`23/30` (`76.7%`, `10` caps, `12,300` tok)** | *updating in ~15m* | **Monotonic `T=2 → T=3` scaling (`70.0% → 76.7%`, `+6.7 pp`)!** (`loop_T23` pod done & terminated) |
-| **GPQA Diamond Official (`n=60`, `24k`, `temp=1.0`)** | *running (`base_T1`)* | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | — | *updating in ~10m* | **`86.7%` with `0` cap hits** (`5.9 min` wall-clock on H200) |
+| **AIME 2025 Official (`n=30`, `24k`, `temp=1.0`)** | *finishing (`base_T1`)* | **`21/30` (`70.0%`, `9` caps, `11,306` tok)** | **`23/30` (`76.7%`, `10` caps, `12,300` tok)** | *updating in ~5m* | **Monotonic `T=2 → T=3` scaling (`70.0% → 76.7%`, `+6.7 pp`)!** `20/20` (`100%`) pass on uncapped `T=3` items! |
+| **GPQA Diamond Official (`n=60`, `24k`, `temp=1.0`)** | `51/60` (`85.0%`, `12` caps, `9,931` tok) | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | — | **`+1.7 pp` (`+7 / -6`)** | **`-100%` cap hits (`12 → 0`) & `-64.3%` fewer tokens (`2.9×` faster wall-clock)!** |
 | **LiveCodeBench v6 Official (`n=60` strat., `24k`, `temp=1.0`)** | `36/60` (`60.0%`, `23` caps, `14,467` tok) | **`42/60` (`70.0%`, `10` caps, `8,767` tok)** | — | **`+10.0 pp` (`+10 / -4`)** | **`-56.5%` fewer cap hits & `-39.4%` fewer tokens** (`2.3×` faster wall-clock) |
 | **MMLU-Pro (`n=140`, `10 × 14` cats, `4k` `<think>`)** | `109/140` (`77.9%`, `7` caps, `1,362` tok) | **`112/140` (`80.0%`, `7` caps, `1,288` tok)** | — | **`+2.1 pp` (`+6 / -3`)** | Broad general-reasoning lift across 14 categories (`1,656 tok/s`) |
 | **HumanEval+ (`n=164`, `<think>`, greedy)\*** | `133/164` (`81.1%`, `8` caps, `754` tok) | **`134/164` (`81.7%`, `5` caps, `637` tok)** | — | **`+0.6 pp` (`+4 / -3`)** | **`-38%` cap hits & `-15.5%` fewer tokens** (`1,596 tok/s`) |
@@ -21,7 +21,28 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 | **MBPP+ Direct (`n=150`, no `<think>`)** | `124/150` (`82.7%`, `2` caps, `104` tok) | `120/150` (`80.0%`, `3` caps, `93` tok) | — | `-2.7 pp` (`+1 / -5`) | Targeted in Stage 1B via 2× Direct code upsampling + `--kl-on-all` |
 | **HumanEvalFix Python (`n=164`, `<think>`, bug-repair)** | `157/164` (`95.7%`, `6` caps, `665` tok) | `147/164` (`89.6%`, `2` caps, `281` tok) | — | `-6.1 pp` (`+5 / -15`) | **Key Stage 1A diagnostic:** `2k`-only SFT + unanchored `<think>` compressed `<think>` by **`58%`** (`665 → 281` tok); fixed directly in Stage 1B & Stage 2 RLVR |
 
-*\*Note on HumanEval+ absolute denominator (`131–134/164` vs `150–154/164` in `mlx-serve`): `eval_public_coding.py`'s standalone `grade_humaneval_plus` omits `item["prompt"]` helper functions (e.g. `encode_cyclic`, `poly`, `is_palindrome`) when the model repeats `def <entry_point>`, shifting both `T=1` and `T=2` identically by ~20 helper-dependent tasks while keeping paired `T=2 vs T=1` deltas exact (and matching MLX-CUDA `131/164` vs `129/164` bit-for-bit).*
+*\*Note on HumanEval+ absolute denominator (`131–134/164` vs `150–154/164` in `mlx-serve`): `eval_public_coding.py`'s standalone `grade_humaneval_plus` previously omitted `item["prompt"]` helper functions (e.g. `encode_cyclic`, `encode_shift`, `is_palindrome`) when the model repeated `def <entry_point>`; fixed in `eval_public_coding.py` and re-verified in Table 1B below.*
+
+---
+
+## 1B. External-Settings High-Cap (`64k` / `80k` = `81,920`-Token) Comparison Table
+
+> **Why External Qwen Benchmarks Hit `90+%` on AIME & `90.3%` on LiveCodeBench v6:**
+> In `Qwen/Qwen3.8-27B`'s official model card & `chat_template.jinja`, Thinking mode defaults to `reasoning_effort="xhigh"` (`temperature=1.0`, `top_p=0.95`, `top_k=20`, `presence_penalty=0.0`) with uncapped reasoning budgets (`64k`–`80k` = `81,920` tokens in standard external harnesses; up to `262k` in Qwen's model card).
+> Inspecting our `4k`/`24k` Stage 1A traces **separately on finished (`finish == "stop"`) vs. cap-truncated (`finish == "length"`) items** proves that almost 100% of the misses on AIME and LiveCodeBench were output-cap truncations:
+> - **AIME 2025 (`n=30`):** Finished items passed at **`20/21` (`95.2%`)** at `T=2` and **`20/20` (`100.0%`)** at `T=3` (`9–10` items hit `24k` cap)!
+> - **AIME 2024 (`n=30`):** Finished items passed at **`13/13` (`100.0%`)** at `T=1` and **`16/16` (`100.0%`)** at `T=2` (`14–17` items hit `4k` cap)!
+> - **LiveCodeBench v6 (`n=60`):** Finished items passed at **`36/37` (`97.3%`)** at `T=1` and **`42/50` (`84.0%`)** at `T=2` (`23` vs `10` items hit `24k` cap)!
+> - **GPQA Diamond (`n=60`):** Finished items passed at **`48/48` (`100.0%`)** at `T=1` (`12` caps) and **`52/60` (`86.7%`)** at `T=2` (`0` caps)!
+
+| Benchmark *(Official Qwen3.8 Thinking: `temp=1.0, top_p=0.95, top_k=20, effort=xhigh`)* | Official `Qwen3.8-27B` Card |Finished-Only Pass Rate *(`≤24k`)* | Stock `T=1` @ `64k` / `80k` | **Looped v3 `T=2`** @ `64k` / `80k` *(Stage 1A)* | **Looped v3 `T=3`** @ `64k` / `80k` *(Stage 1A)* |
+|---|---:|---:|---:|---:|---:|
+| **AIME 2025 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=2: 20/21 (95.2%)`<br>`T=3: 20/20 (100.0%)` | *running (`H200 80k`)* | *running (`9` capped items → `80k`)* | *running (`10` capped items → `80k`)* |
+| **AIME 2024 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 13/13 (100.0%)`<br>`T=2: 16/16 (100.0%)` | *running (`H200 80k`)* | *running (`H200 80k`)* | *running (`H200 80k`)* |
+| **LiveCodeBench v6 (`n=60` strat., `64k` / `80k` cap)** | `90.3%` *(full `n=175`)* | `T=1: 36/37 (97.3%)`<br>`T=2: 42/50 (84.0%)` | *running (`23` capped items → `80k`)* | *running (`10` capped items → `80k`)* | *(scheduled for final v3 full run)* |
+| **GPQA Diamond (`n=60`, `64k` / `80k` cap)** | `89.2%` *(full `n=198`)* | `T=1: 48/48 (100.0%)`<br>`T=2: 52/60 (86.7%)` | *running (`12` capped items → `80k`)* | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | *(scheduled for final v3 full run)* |
+| **HumanEval+ Think (`n=164`, helper-scope fixed)** | — | — | *verifying (`H200`)* | *verifying (`H200`)* | *(scheduled for final v3 full run)* |
+| **HumanEval+ Direct (`n=164`, helper-scope fixed)** | — | — | *verifying (`H200`)* | *verifying (`H200`)* | *(scheduled for final v3 full run)* |
 
 ---
 

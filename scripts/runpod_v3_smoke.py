@@ -128,8 +128,14 @@ def wait_for_ssh(api_key: str, pod_id: str, timeout_s: int = 300) -> tuple[str, 
 
 def terminate_pod(api_key: str, pod_id: str) -> None:
     print(f"[runpod] Terminating pod {pod_id}...", flush=True)
-    gql(api_key, "mutation($id: String!) { podTerminate(input: {podId: $id}) }", {"id": pod_id})
-    print(f"[runpod] Terminated pod {pod_id}.", flush=True)
+    try:
+        gql(api_key, "mutation($id: String!) { podTerminate(input: {podId: $id}) }", {"id": pod_id})
+        print(f"[runpod] Terminated pod {pod_id}.", flush=True)
+    except RuntimeError as exc:
+        if "POD_NOT_FOUND" in str(exc) or "not found" in str(exc).lower():
+            print(f"[runpod] Pod {pod_id} already self-terminated.", flush=True)
+            return
+        raise
 
 
 def ssh_run(host: str, port: int, cmd: str, timeout_s: int = 900) -> int:
@@ -197,6 +203,7 @@ def main() -> None:
             raise RuntimeError("Could not connect via SSH after 12 attempts")
 
         remote_script = f"""set -euo pipefail
+nvidia-smi
 # Load RunPod container env vars (sshd non-interactive sessions often skip /etc/environment)
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
 export HF_HUB_ENABLE_HF_TRANSFER=1
