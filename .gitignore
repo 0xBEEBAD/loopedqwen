@@ -47,6 +47,9 @@
 !/release/
 /release/*
 !/release/*.md
+!/docs/
+/docs/*
+!/docs/*.md
 !/runs/
 /runs/*
 !/runs/RESULTS.md
