@@ -65,6 +65,15 @@ Target sequence lengths: **`1,500–6,000` tokens** (specifically addressing v2'
 - Include explicit **edge-case self-check** lines inside `<think>` traces so `T=2` learns to verify boundary cases instead of stopping prematurely.
 - Deduplicate against HumanEval+, MBPP+, LiveCodeBench v6, AIME 2022–2025, and GPQA Diamond (zero benchmark contamination!).
 
+### 3.1 Overnight Data Generation on 24 GB Macs (Zero Eval Disruption)
+
+You do **not** need to pause any running v2 evaluations on `M1 Ultra`, `M5 Max`, or `M2 Max` to build the v3 dataset or launch RunPod training:
+- **Public pools (`~80%` of v3 SFT — zero LLM inference):** Download, deduplicate, and unit-test-verify SWE-smith, DebugBench, PIE, OpenCodeReasoning, and OpenR1-Math on a **24 GB M4 Mac mini** (pure CPU + Python subprocesses, ~20–30 min).
+- **On-policy `Qwen3.8-27B` self-distillation on `2× M5 Pro 24 GB` + `1× M4 24 GB` (`4-bit` rejection sampling):**
+  - `Qwen3.8-27B-4bit` (`~15.5 GB`) fits comfortably in `24 GB` unified memory (`~8.5 GB` headroom for macOS + KV cache at `conc=2–4`, `2k–4k` ctx; 8-bit `~29 GB` will not fit).
+  - Shard the Direct (no-`<think>`) coding, execution-tracing, and bug-fix prompt pools into 3 slices across the 3 Macs (`~80–110 tok/s` combined) and **keep only solutions that pass 100% of real unit tests & runtime checks** (rejection sampling eliminates 4-bit teacher noise).
+- **Zero-disruption RunPod handoff:** `runs/v2_coder/ckpt_600.safetensors` (`240 MB`) and `runs/v2_coder/model-mtp.safetensors` (`790 MB`) are read-only; upload them alongside `data/v3_bugopt/sft_train.jsonl` to RunPod while the 3 eval Macs keep running uninterrupted.
+
 ---
 
 ## 4. Three-Stage v3 Training Recipe
