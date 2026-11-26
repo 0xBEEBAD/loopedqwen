@@ -10,10 +10,19 @@ the hot forward path has zero dynamic indexing and is 100% compatible with
 """
 from __future__ import annotations
 
+import os
 from typing import List, Optional, Sequence, Tuple
 
 import torch
 from torch import nn
+
+
+def _clamp_slot(idx: int, n_slots: int) -> int:
+    cap = n_slots - 1
+    env_cap = os.environ.get("VLLM_LOOPED_CLAMP_PASS_IDX", "").strip()
+    if env_cap:
+        cap = min(cap, int(env_cap))
+    return max(0, min(int(idx), cap))
 
 
 def rms_match(src: torch.Tensor, ref: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
@@ -72,8 +81,10 @@ class PreFoldedWorkspaceEntry(nn.Module):
         gs = tensors["workspace_entry.g_state_base"].float().clone()
         gm = tensors["workspace_entry.g_mix_base"].float().clone()
         if per_pass and "workspace_entry.g_state_pass" in tensors:
-            gs = gs + tensors["workspace_entry.g_state_pass"][p_idx].float() + tensors["workspace_entry.g_state_rem"][rem_idx].float()
-            gm = gm + tensors["workspace_entry.g_mix_pass"][p_idx].float() + tensors["workspace_entry.g_mix_rem"][rem_idx].float()
+            ns = tensors["workspace_entry.g_state_pass"].shape[0]
+            pi, ri = _clamp_slot(p_idx, ns), _clamp_slot(rem_idx, ns)
+            gs = gs + tensors["workspace_entry.g_state_pass"][pi].float() + tensors["workspace_entry.g_state_rem"][ri].float()
+            gm = gm + tensors["workspace_entry.g_mix_pass"][pi].float() + tensors["workspace_entry.g_mix_rem"][ri].float()
         self.gs_eff.copy_(torch.tanh(gs))
         self.gm_eff.copy_(gm)
 
@@ -119,8 +130,10 @@ class PreFoldedCrossPassMixer(nn.Module):
         g = tensors[f"{pfx}gamma"].float().clone()
         dk = tensors[f"{pfx}delta_kappa"].float().clone()
         if per_pass and f"{pfx}gamma_pass" in tensors:
-            g = g + tensors[f"{pfx}gamma_pass"][p_idx].float() + tensors[f"{pfx}gamma_rem"][rem_idx].float()
-            dk = dk + tensors[f"{pfx}dkappa_pass"][p_idx].float() + tensors[f"{pfx}dkappa_rem"][rem_idx].float()
+            ns = tensors[f"{pfx}gamma_pass"].shape[0]
+            pi, ri = _clamp_slot(p_idx, ns), _clamp_slot(rem_idx, ns)
+            g = g + tensors[f"{pfx}gamma_pass"][pi].float() + tensors[f"{pfx}gamma_rem"][ri].float()
+            dk = dk + tensors[f"{pfx}dkappa_pass"][pi].float() + tensors[f"{pfx}dkappa_rem"][ri].float()
         self.g_eff.copy_(g)
         self.dk_eff.copy_(dk)
 
@@ -230,7 +243,9 @@ def fold_lora_pair(
         kp = f"{key_prefix}.pass_delta"
         kr = f"{key_prefix}.rem_delta"
         if kp in tensors and kr in tensors:
-            gate = gate + tensors[kp][p_idx].float() + tensors[kr][rem_idx].float()
+            ns = tensors[kp].shape[0]
+            pi, ri = _clamp_slot(p_idx, ns), _clamp_slot(rem_idx, ns)
+            gate = gate + tensors[kp][pi].float() + tensors[kr][ri].float()
 
     b_eff = b * (gate * scale).unsqueeze(0)  # (out, r)
     return a.t().to(dtype).contiguous(), b_eff.t().to(dtype).contiguous()
