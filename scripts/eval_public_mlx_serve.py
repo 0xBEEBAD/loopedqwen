@@ -108,6 +108,51 @@ def grade_gpqa(item: dict, raw_text: Optional[str]) -> bool:
     return (m[-1].upper() == gold) if m else False
 
 
+def _post_chat_completions(
+    base_url: str,
+    model: str,
+    user_content: str,
+    max_tokens: int,
+    *,
+    thinking: bool = True,
+    effort: Optional[str] = None,
+    timeout_s: float = 3600.0,
+) -> tuple[str, str, int]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": user_content}],
+        "max_tokens": int(max_tokens),
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "stream": False,
+    }
+    if not thinking:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    elif effort:
+        payload["reasoning_effort"] = effort
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/v1/chat/completions",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    choice = body["choices"][0]
+    msg = choice.get("message") or {}
+    content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    if reasoning and "</think>" not in content:
+        text = f"<think>{reasoning}</think>\n\n{content}"
+    else:
+        text = content
+    finish = choice.get("finish_reason") or "stop"
+    usage = body.get("usage") or {}
+    comp_toks = int(usage.get("completion_tokens", 0))
+    return text, finish, comp_toks
+
+
 def _post_completions(
     base_url: str,
     model: str,
@@ -185,6 +230,8 @@ def generate_with_think_cap(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--server", default="http://127.0.0.1:11234")
+    ap.add_argument("--api", choices=["completions", "chat"], default="completions",
+                    help="Endpoint: /v1/completions (exact HF template) or /v1/chat/completions (server-native template, e.g. Inkling-2-Mini)")
     ap.add_argument("--model-id", default=None)
     ap.add_argument("--tokenizer", default="models/Qwen3.8-27B-8bit")
     ap.add_argument("--benchmarks", default="livecodebench_v6,aime,humaneval_plus")
@@ -203,7 +250,7 @@ def main() -> None:
     args = ap.parse_args()
 
     model_id = args.model_id or _detect_model_id(args.server)
-    tok = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
+    tok = None if args.api == "chat" else AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
     out_root = Path(args.out)
     out_root.mkdir(parents=True, exist_ok=True)
     T = int(args.T)
@@ -331,20 +378,34 @@ def main() -> None:
         completed_n = 0
 
         def _run_one(i: int) -> dict[str, Any]:
-            prompt_str = tok.apply_chat_template(
-                [{"role": "user", "content": prompt_fn(items[i])}],
-                tokenize=False,
-                add_generation_prompt=True,
-                enable_thinking=use_thinking,
-                reasoning_effort=effort,
-            )
-            text, finish, n_toks, el = generate_with_think_cap(
-                args.server, model_id, prompt_str, max_toks, think_cap
-            )
+            user_prompt = prompt_fn(items[i])
+            if args.api == "chat":
+                t0_req = time.perf_counter()
+                text, finish, n_toks = _post_chat_completions(
+                    args.server,
+                    model_id,
+                    user_prompt,
+                    max_toks,
+                    thinking=use_thinking,
+                    effort=effort if use_thinking else None,
+                )
+                el = time.perf_counter() - t0_req
+            else:
+                prompt_str = tok.apply_chat_template(
+                    [{"role": "user", "content": user_prompt}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=use_thinking,
+                    reasoning_effort=effort,
+                )
+                text, finish, n_toks, el = generate_with_think_cap(
+                    args.server, model_id, prompt_str, max_toks, think_cap
+                )
             if use_raw_text:
                 passed = grade_fn(items[i], text)
             else:
-                code = extract_code(text, use_thinking)
+                # For chat API where server already stripped reasoning into content, don't require <think> tags
+                code = extract_code(text, use_thinking and (args.api != "chat" or "<think>" in text))
                 passed = grade_fn(items[i], code)
             return {
                 "benchmark": bname,
