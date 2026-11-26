@@ -44,6 +44,7 @@ Training & evaluation log for the v2 `gated_workspace` adapter (`runs/v2_coder/c
 | **Coding Think (`n=100`, M1 Ultra Py `B=8`)** | `76.3 s` (`1,304` tok) | **`17.7 s` (`4.3× faster`)** (`285` tok) | **`25.6 s` (`3.0× faster`)** | `35.1 s` → **`7.8 s` (`4.5× faster`)** |
 | **GSM8K Visible CoT (`n=45`, M1 Ultra Py `B=8`)** | `21.9 s` (`398` tok) | **`14.6 s` (`1.5× faster`)** (`201` tok) | `23.1 s` (`282` tok) | `10.7 s` → **`5.5 s` (`1.9× faster`)** |
 | **HumanEval+ (`n=164`, M5 Max `mlx-serve` `c=16`)** | `7.56 s` (`725` tok, `109.7 tok/s`) | `9.61 s` (`1.27×`) (`590` tok, `76.2 tok/s`) | `10.62 s` (`589` tok, `69.1 tok/s`) | `19.5 s` → **`16.1 s` (`18% faster` & `+1.8 pp`)** |
+| **AIME 2022–2024 (`n=90`, `4k` cap, M5 Max `c=16`)** | `25.7 s` (`3,377` tok, `131.6 tok/s`) | `31.9 s` (`1.24×`) (`3,243` tok, `101.6 tok/s`) | `37.3 s` (`3,210` tok, `86.0 tok/s`) | `91.0 s` → **`88.4 s` (`3% faster` & `+4.4 pp`)** |
 | **Coding Direct (`n=100`, M1 Ultra Py `B=8`)** | `12.5 s` (`218` tok) | `15.1 s` (`1.20×`) (`205` tok) | `18.4 s` (`205` tok) | `5.9 s` → **`5.6 s` (`5% faster` & `+15.0 pp`)** |
 | **GSM8K Think (`n=45`, M1 Ultra Py `B=8`)** | `17.6 s` (`350` tok) | `22.3 s` (`1.27×`) (`350` tok) | `27.0 s` (`345` tok) | `9.4 s` → `9.5 s` (`~1.0×` & `+2.2 pp`) |
 
@@ -84,9 +85,20 @@ Result file: [v2_coder/eval_public/humaneval_plus.jsonl](v2_coder/eval_public/hu
 | **`T=2` (`ckpt_600`)** | **`153/164` (`93.3%`, `+1.8 pp`)** | **`+5 / -2` (net `+3`)** | **`1` (`-75%`)** | **`590.5` (`-18.5%`)** | `76.2 tok/s` (`9.61 s/item`) | **`16.1 s` (`18% faster`)** |
 | **`T=3` (`ckpt_600`)** | `150/164` (`91.5%`) | `+4 / -4` (net `+0`) | `2` (`-50%`) | **`588.9` (`-18.7%`)** | `69.1 tok/s` (`10.62 s/item`) | `19.9 s` |
 
-### 2. AIME (`n=90`, `data/aime.parquet`, `thinking=True`, `effort=medium` — *Running on M5 Max `mlx-serve`*)
-- `T=1` live: `16/90` complete (`9/16 = 56.2%`, **`107.0 tok/s`** aggregate at `conc=16`, started 3:12 PM); `T=2` and `T=3` queued next.
+### 2. AIME 2022–2024 (`n=90`, `4k` cap, `thinking=True`, `effort=medium` — **COMPLETE**)
 
-### 3. LiveCodeBench v6 (`n=175`: `43` easy, `52` medium, `80` hard — *Running on M1 Ultra `mlx-serve`, M5 Max queued for back half*)
-- Paired Block 1 (`1..16/175`): `T=1` `9/16` (`56.2%`, `6` caps, `1,792` tok) | `T=2` `9/16` (`56.2%`, **`+2/-2`**, **`2` caps**, `1,590` tok) | `T=3` `8/16` (`50.0%`, `+1/-2`, `6` caps, `1,753` tok).
-- `T=1` live on M1 Ultra `mlx-serve` (`c=12`): `32/175` complete (`22/32 = 68.8%`, `23.3 tok/s`).
+Result file: [v2_coder/eval_public/aime.jsonl](v2_coder/eval_public/aime.jsonl) *(zero AIME training data; `16k` uncapped AIME 2024 & AIME 2025 queued next for direct leaderboard comparison)*
+
+| Depth | Overall (`n=90`) | AIME 2022 (`n=30`) | AIME 2023 (`n=30`) | **AIME 2024 (`n=30`)** | Cap Hits | Mean Tokens | `mlx-serve` Batch (`c=16`, M5 Max) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`T=1` (Stock Qwen3.8-27B)** | `46/90` (`51.1%`) | `15/30` (`50.0%`) | `15/30` (`50.0%`) | `16/30` (`53.3%`) | `31` | `3,376.7` | `131.6 tok/s` (`25.7 s/item`) |
+| **`T=2` (`ckpt_600`)** | **`50/90` (`55.6%`, `+4.4 pp`)** | **`17/30` (`56.7%`)** | `15/30` (`50.0%`) | **`18/30` (`60.0%`, `+6.7 pp`)** | `32` | `3,243.2` | `101.6 tok/s` (`31.9 s/item`) |
+| **`T=3` (`ckpt_600`)** | **`50/90` (`55.6%`, `+4.4 pp`)** | `15/30` (`50.0%`) | **`16/30` (`53.3%`)** | **`19/30` (`63.3%`, `+10.0 pp`)** | **`25` (`-19%`)** | **`3,210.5`** | `86.0 tok/s` (`37.3 s/item`) |
+
+- Paired overall vs `T=1`: `T=2` **`+12 / -8` (net `+4`)**; `T=3` **`+11 / -7` (net `+4`)**. On **AIME 2024** specifically, accuracy scales monotonically with loop depth: **`53.3% (T=1) → 60.0% (T=2) → 63.3% (T=3)`** (`+6/-3`, cap hits `10 → 7`).
+
+### 3. LiveCodeBench v6 (`n=175`, `3k` cap, `thinking=True`, `effort=medium` — *`T=3` finishing*)
+- **`T=1` COMPLETE:** **`93/175` (`53.1%`)**, `42` caps, `2,100.3` mean tok, **`134.3 tok/s`** (`16.9 s/item` on M5 Max `mlx-serve`).
+- **`T=2` (`n=168/175`):** **`90/168` (`53.6%`)** (`104.1 tok/s` on M5 Max `mlx-serve`).
+- **`T=3` running now:** M5 Max at `80/175` (`73.5 tok/s`, ~25 min left), M1 Ultra at `80/96` (`22.6 tok/s`, ~15 min left).
+- **Queued automatically next on M5 Max (`PID 30136`, standard leaderboard-comparable settings):** `humaneval_plus_direct` (164) → `mbpp_plus_direct` (378) → `mbpp_plus` (378) → `aime_2024_16k` (30) + `aime_2025_16k` (30) → `gpqa_diamond` (198) → `livecodebench_v6_16k` (175).
