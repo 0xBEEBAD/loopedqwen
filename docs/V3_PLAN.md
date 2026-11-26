@@ -201,4 +201,29 @@ Drop the trained `runs/v3_bugopt/` checkpoint + calibrated BF16 MTP into `script
    - **HumanEval+ Think (`n=164`):** Maintain or beat `93.3%` (`≥ 93.3%`).
    - **LiveCodeBench v6 (`n=175`, `16k`):** Meaningful `+3–5 pp` gain over stock `T=1` and v2 `T=2`.
    - **Bug-fix / Optimization eval (DebugBench / PIE / SWE-bench Lite subset):** Clear `+5–10 pp` win over stock `T=1` at `T=2` and monotonic gain at `T=3`.
+---
+
+## 7. Live Execution Log, vLLM Acceleration & Adjusted Schedule (2026-11-26)
+
+### Completed Milestones
+1. **Verified Zero-Contamination v3 Dataset (`sliderforthewin/loopedqwen-v3-staging/v3_data/`):**
+   - `9,040` SFT items (`5,488` `≤2k`, `7,392` `≤4k`, `p90=4,867`, `max=6,000` tokens), `735` unit-test-verified Qwen3.8 Direct coding completions (`84.1%` pass rate), and `2,273` unit-tested Python RLVR tasks (`rlvr_pool.jsonl`), deduped against `3,929` public benchmark prompts (`100,632` 8-grams).
+2. **Stage 1A (`seq_len=2048`, `600/600` steps — COMPLETE):**
+   - Saved at `runs/v3_bugopt/stage1a_2k/ckpt_600.safetensors` (`62.73 GB` peak on H100).
+   - **Representative vLLM Eval Findings (`runs/v3_bugopt/V3_SCORECARD.md`):**
+     - Eliminated `>83%` of v2's Direct style-overwrite drop (`HumanEval+ Direct`: `-7.3 pp` in v2 → `-1.2 pp` in Stage 1A).
+     - Clear `<think>` reasoning & competitive coding gains at `T=2`: **`LiveCodeBench v6 +10.0 pp`** (`70.0%` vs `60.0%`, `+10/-4`, `-56.5%` cap hits, `-39.4%` tokens), **`AIME 2024 +6.7 pp`** (`53.3%` vs `46.7%`), **`MMLU-Pro +2.1 pp`** (`80.0%` vs `77.9%`), **`HumanEval+ Think +0.6 pp`** (`-38%` cap hits, `-15.5%` tokens), `GPQA Diamond 86.7%` (`0` caps), `AIME 2025 70.0%`.
+     - Exposed `<think>` length compression (`665 → 281` tok) on `HumanEvalFix` caused by short `≤2k` synthetic mutation traces without `<think>` KL anchoring.
+3. **Native vLLM `0.34.0` CUDA Port (`vllm_looped_qwen38/` — COMPLETE, `25–46×` Speedup):**
+   - `LoopedQwen3_5ForCausalLM` shares base weights by reference (`0 GB` duplication), allocates independent per-pass FlashLinearAttention GDN + FlashAttention caches across `80` (`T=2`) and `96` (`T=3`) layers, and runs at **`593–1,655.5 tok/s`** on H200 (`100%` exact score parity with MLX).
+
+### Adjusted vLLM-Accelerated Training & Eval Plan
+1. **Stage 1B — Eval-Tuned Curated `4k` SFT (`600` steps, `~2.4 hrs`, `~$7–$10` on H100 — ACTIVE):**
+   - Warm-starts from `stage1a_2k/ckpt_600.safetensors` (`--skip-1a`).
+   - Folds in all 4 Stage 1A eval fixes: `--kl-on-all` (`--lam-kl 0.20`), `--match-effort-to-len`, `--t2-prob 0.65`, and `sft_train_4k_curated.jsonl` (drops `<550`-char synthetic `<think>` templates; `2×` upsamples verified Qwen3.8 Direct coding traces; `--ext-coding-frac 0.95`).
+2. **Stage 2 — vLLM-Accelerated Outcome-Verified RLVR (`250` steps, `~1.3 hrs`, `~$5–$6`):**
+   - Generates group rollouts (`G=8`) on `rlvr_pool.jsonl` + multi-condition bug-repair tasks at `1,200+ tok/s` via `vllm_looped_qwen38` (~18 min rollout generation vs. ~8 hrs in MLX-CUDA), then updates `LoopedQwen38` on unit-test-verified `T=2 > T=1` wins (`75%` `<think>` + `25%` Direct).
+3. **Stage 3 — BF16 MTP Drafter Alignment (`400` steps, `~0.5 hrs`, `~$2`) + Full vLLM Scorecard (`~1.25 hrs`, `~$9–$11`):**
+   - Re-calibrates `model-mtp.safetensors` for `mlx-serve` local deployment and runs the **full 100% un-subsampled public benchmark grid** (`AIME 25 64k`, `LCB v6 n=175 32k`, `GPQA n=198 32k`, `HE+`, `MBPP+`, `HumanEvalFix`, `MMLU-Pro`) in ~1.25 hours instead of 3 days on local Macs.
+   - **Total Remaining ETA & Cost:** **~5.0–5.5 hours end-to-end**, **~$23–$29 total** (within existing RunPod balance).
 4. **No math regression:** Preserve v2's zero-shot AIME 2024 scaling (`≥ 60%` at `T=2`, `≥ 63%` at `T=3`) and GPQA Diamond accuracy.

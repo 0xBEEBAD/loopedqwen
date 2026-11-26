@@ -97,11 +97,20 @@ def _apply_template_safe(
     enable_thinking: bool,
     reasoning_effort: str = "medium",
 ) -> List[int]:
-    for extra_kw in (
-        {"enable_thinking": enable_thinking, "preserve_thinking": enable_thinking, "reasoning_effort": reasoning_effort},
-        {"enable_thinking": enable_thinking, "reasoning_effort": reasoning_effort},
-        {},
-    ):
+    cand_kws = (
+        (
+            {"enable_thinking": True, "preserve_thinking": True, "reasoning_effort": reasoning_effort},
+            {"enable_thinking": True, "reasoning_effort": reasoning_effort},
+            {"enable_thinking": True},
+            {},
+        )
+        if enable_thinking
+        else (
+            {"enable_thinking": False},
+            {},
+        )
+    )
+    for extra_kw in cand_kws:
         try:
             return list(
                 tok.apply_chat_template(
@@ -455,13 +464,15 @@ def lr_at(step: int, steps: int, warmup_frac: float = 0.05, min_ratio: float = 0
     return min_ratio + (1.0 - min_ratio) * cosine
 
 
-def sample_depth(rng: random.Random, max_train_passes: int = 4) -> int:
+def sample_depth(rng: random.Random, max_train_passes: int = 4, t2_prob: float = 0.45) -> int:
     if max_train_passes <= 2:
         return 2
     r = rng.random()
+    p2 = max(0.20, min(0.90, float(t2_prob)))
     if max_train_passes == 3:
-        return 2 if r < 0.55 else 3
-    return 2 if r < 0.45 else (3 if r < 0.80 else 4)
+        return 2 if r < p2 else 3
+    p3 = p2 + 0.70 * (1.0 - p2)
+    return 2 if r < p2 else (3 if r < p3 else 4)
 
 
 def main():
@@ -492,6 +503,9 @@ def main():
     ap.add_argument("--drop-truncated", action="store_true", help="Skip items whose full tokenized length exceeds --seq-len instead of truncating mid-answer")
     ap.add_argument("--respect-item-thinking", action="store_true", help="Use <think> iff the item provides reasoning instead of randomly dropping reasoning")
     ap.add_argument("--kl-on-direct", action="store_true", help="Apply T=1 KL anchor on Direct (no-<think>) supervised coding steps to prevent style overwrite")
+    ap.add_argument("--kl-on-all", action="store_true", help="Apply T=1 KL anchor on ALL supervised steps (<think> and Direct) to preserve stopping calibration")
+    ap.add_argument("--match-effort-to-len", action="store_true", help="Align reasoning_effort (low/medium/xhigh) with actual <think> trace length")
+    ap.add_argument("--t2-prob", type=float, default=0.45, help="Probability of sampling T=2 during multi-depth training")
     ap.add_argument("--force-passes", type=int, default=0, help="If >0, force every micro-batch to run exactly this many passes (useful for deterministic VRAM smoke tests)")
     ap.add_argument("--post-ckpt-cmd", default=None, help="Optional shell command run after each checkpoint save; {ckpt} is replaced with the checkpoint path")
     ap.add_argument("--thinking-mix", type=float, default=0.60, help="Fraction of steps with native <think> enabled")
@@ -662,7 +676,7 @@ def main():
             n_fallbacks = 0
             for _ in range(micro_Target):
                 # Crucial fix: sample T across ALL depths {2..max} for BOTH task and retention!
-                T = args.force_passes if args.force_passes > 0 else sample_depth(rng, args.max_train_passes)
+                T = args.force_passes if args.force_passes > 0 else sample_depth(rng, args.max_train_passes, args.t2_prob)
                 sampled_Ts.append(T)
                 weights = pass_weights(T, final_only=not args.multi_coda_ds)
                 use_think = rng.random() < args.thinking_mix
@@ -696,12 +710,16 @@ def main():
                             cand = rng.choice(latent_tasks)
 
                         cand_think = bool(cand.get("reasoning")) if args.respect_item_thinking else use_think
+                        cand_effort = effort
+                        if cand_think and args.match_effort_to_len:
+                            r_len = len(cand.get("reasoning") or "")
+                            cand_effort = "low" if r_len < 700 else ("medium" if r_len < 2200 else "xhigh")
                         encoded = encode_supervised(
                             tok,
                             cand,
                             args.seq_len,
                             enable_thinking=cand_think,
-                            reasoning_effort=effort,
+                            reasoning_effort=cand_effort,
                             drop_truncated=args.drop_truncated,
                         )
                         if encoded is not None:
@@ -726,6 +744,9 @@ def main():
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
                 ref_idx = ref_top_lp = ref_taps = None
                 step_is_direct_sup = (not is_ret) and (not chosen_think)
+                want_sup_kl = (not is_ret) and args.lam_kl > 0.0 and (
+                    args.kl_on_all or (step_is_direct_sup and args.kl_on_direct)
+                )
                 if is_ret:
                     L = ids.shape[1]
                     l_slice = slice(max(0, L - args.kl_window), L)
@@ -752,7 +773,7 @@ def main():
                         mx.eval(ref_idx, ref_top_lp, *ref_taps.values())
                     else:
                         mx.eval(ref_idx, ref_top_lp)
-                elif step_is_direct_sup and args.kl_on_direct and args.lam_kl > 0.0:
+                elif want_sup_kl:
                     L = ids.shape[1]
                     ce_len = max(0, (L - 1) - (prompt_len - 1))
                     if ce_len > 0:

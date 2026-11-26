@@ -99,8 +99,9 @@ def main() -> None:
     ap.add_argument("--cloud", default="COMMUNITY", choices=["COMMUNITY", "SECURE", "ALL"])
     ap.add_argument("--image", default="jasontitus/loopedqwen-v3:cu128")
     ap.add_argument("--hf-repo", default="sliderforthewin/loopedqwen-v3-staging")
+    ap.add_argument("--skip-1a", action="store_true", help="Resume directly from HF v3_runs/stage1a_2k/ckpt_600")
     ap.add_argument("--steps-1a", type=int, default=600)
-    ap.add_argument("--steps-1b", type=int, default=1200)
+    ap.add_argument("--steps-1b", type=int, default=600)
     ap.add_argument("--steps-mtp", type=int, default=400)
     ap.add_argument("--memory-limit-gb", type=float, default=75.0)
     ap.add_argument("--max-hours", type=float, default=7.5)
@@ -125,57 +126,65 @@ def main() -> None:
     rc = 1
     t_start = time.time()
     try:
-        for gpu_type, cloud_type in candidates:
-            try:
-                cand_id = create_train_pod(
-                    api_key,
-                    gpu_type=gpu_type,
-                    image=args.image,
-                    cloud_type=cloud_type,
-                    hf_token=hf_token,
-                    gh_token=gh_token,
-                    ssh_pub=ssh_pub,
-                )
-            except RuntimeError as exc:
-                if "SUPPLY_CONSTRAINT" in str(exc):
-                    print(f"[train] Supply constraint on {gpu_type} ({cloud_type}), trying next...", flush=True)
-                    continue
-                raise
-
-            print(f"[train] Probing GPU & MLX-CUDA on pod {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
-            try:
-                cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=360)
-                ssh_ok = False
-                for _ in range(15):
-                    if ssh_run(
-                        cand_host,
-                        cand_port,
-                        "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
-                        "python3 -c 'import mlx.core as mx; assert mx.cuda.is_available(); print(\"MLX_CUDA_OK\", mx.__version__)'",
-                        timeout_s=45,
-                    ) == 0:
-                        ssh_ok = True
-                        break
-                    time.sleep(5)
-                if ssh_ok:
-                    pod_id, host, port = cand_id, cand_host, cand_port
-                    break
-                print(f"[train] Host failed MLX-CUDA preflight on {cand_id}; terminating and trying next...", flush=True)
-                terminate_pod(api_key, cand_id)
-            except Exception as exc:
-                print(f"[train] Preflight error on {cand_id} ({exc}); terminating and trying next...", flush=True)
+        for _wait_round in range(30):
+            for gpu_type, cloud_type in candidates:
                 try:
+                    cand_id = create_train_pod(
+                        api_key,
+                        gpu_type=gpu_type,
+                        image=args.image,
+                        cloud_type=cloud_type,
+                        hf_token=hf_token,
+                        gh_token=gh_token,
+                        ssh_pub=ssh_pub,
+                    )
+                except RuntimeError as exc:
+                    msg = str(exc)
+                    if "SUPPLY_CONSTRAINT" in msg or "CONCURRENCY_EXCEEDED" in msg:
+                        print(f"[train] Capacity/concurrency limit on {gpu_type} ({cloud_type}), trying next...", flush=True)
+                        continue
+                    raise
+
+                print(f"[train] Probing GPU & MLX-CUDA on pod {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
+                try:
+                    cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=360)
+                    ssh_ok = False
+                    for _ in range(10):
+                        if ssh_run(
+                            cand_host,
+                            cand_port,
+                            "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
+                            "python3 -c 'import mlx.core as mx; assert mx.cuda.is_available(); print(\"MLX_CUDA_OK\", mx.__version__)'",
+                            timeout_s=45,
+                        ) == 0:
+                            ssh_ok = True
+                            break
+                        time.sleep(4)
+                    if ssh_ok:
+                        pod_id, host, port = cand_id, cand_host, cand_port
+                        break
+                    print(f"[train] Host failed MLX-CUDA preflight on {cand_id}; terminating and trying next...", flush=True)
                     terminate_pod(api_key, cand_id)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"[train] Preflight error on {cand_id} ({exc}); terminating and trying next...", flush=True)
+                    try:
+                        terminate_pod(api_key, cand_id)
+                    except Exception:
+                        pass
+            if pod_id:
+                break
+            print("[train] All GPU slots temporarily busy (eval pods finishing); retrying in 45s...", flush=True)
+            time.sleep(45)
         if not pod_id:
             raise RuntimeError("No healthy MLX-CUDA GPU available on RunPod")
 
         max_secs = int(args.max_hours * 3600)
+        skip_1a_flag = "1" if args.skip_1a else "0"
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
 export HF_HUB_ENABLE_HF_TRANSFER=1
+export HF_XET_HIGH_PERFORMANCE=1
 if [ -r /proc/1/environ ]; then
   eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN|RUNPOD_API_KEY|RUNPOD_POD_ID)=' | sed 's/^/export /')" || true
 fi
@@ -192,7 +201,7 @@ try:
     api = HfApi()
     lp = Path('/workspace/train.log')
     if lp.exists():
-        api.upload_file(path_or_fileobj=str(lp), path_in_repo='v3_runs/train_pod.log', repo_id='{args.hf_repo}')
+        api.upload_file(path_or_fileobj=str(lp), path_in_repo='v3_runs/train_pod_1b.log', repo_id='{args.hf_repo}')
 except Exception as e:
     print('log upload warn:', e)
 key = os.environ.get('RUNPOD_API_KEY', '')
@@ -200,7 +209,7 @@ pid = os.environ.get('RUNPOD_POD_ID', '')
 if key and pid:
     req = urllib.request.Request(
         f'https://api.runpod.io/graphql?api_key={{key}}',
-        data=json.dumps({{'query': 'mutation($id: String!) {{ podTerminate(input: {{podId: $id}}) }}', 'variables': {{'id': pid}}}}).encode(),
+        data=json.dumps({{'query': 'mutation(\\$id: String!) {{ podTerminate(input: {{podId: \\$id}}) }}', 'variables': {{'id': pid}}}}).encode(),
         headers={{'Content-Type': 'application/json', 'User-Agent': 'v3-self-terminate'}},
     )
     try:
@@ -222,6 +231,8 @@ bash scripts/runpod_v3_setup.sh
 
 echo "=== Downloading v3 dataset + GSM8K CoT retention from {args.hf_repo} ==="
 python3 -c "
+import json
+from pathlib import Path
 from huggingface_hub import hf_hub_download
 for fname in ['sft_train_2k.jsonl', 'sft_train_4k.jsonl', 'manifest.json', 'gsm8k_train.parquet']:
     hf_hub_download(repo_id='{args.hf_repo}', filename=f'v3_data/{{fname}}', local_dir='data/v3_bugopt')
@@ -230,35 +241,71 @@ mv data/v3_bugopt/v3_data/* data/v3_bugopt/
 if [ -f data/v3_bugopt/gsm8k_train.parquet ]; then
   cp data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
 fi
-ls -lh data/v3_bugopt/
 
-echo "================ PHASE 1A: seq_len=2048, {args.steps_1a} steps ================"
-python3 -u train_loop.py \\
-  --model Qwen/Qwen3.8-27B \\
-  --resume runs/v2_coder/ckpt_600.safetensors \\
-  --mtp-weights runs/v2_coder/model-mtp.safetensors \\
-  --code-data data/v3_bugopt/sft_train_2k.jsonl \\
-  --ext-coding-frac 0.85 --drop-truncated --respect-item-thinking --kl-on-direct \\
-  --n-coding 200 --n-per-latent-task 200 \\
-  --steps {args.steps_1a} --grad-accum 2 --seq-len 2048 --delta-chunk-size 64 \\
-  --lr 3e-5 --lora-lr 1e-5 \\
-  --lam-kl 0.15 --lam-mtp 0.15 --lam-dflash 0.02 \\
-  --thinking-mix 0.80 --ret-frac 0.25 --max-train-passes 4 \\
-  --memory-limit-gb {args.memory_limit_gb} --ckpt-every 150 --auto-resume \\
-  --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_repo} v3_runs/stage1a_2k" \\
-  --out runs/v3_bugopt/stage1a_2k
+# Curate Stage 1B 4k dataset from Stage 1A eval learnings:
+# 1) Drop short synthetic <think> items (<550 chars) that compressed HumanEvalFix <think> length
+# 2) Upsample unit-test-verified Qwen3.8 Direct coding traces 2x to close the remaining Direct gap
+python3 -c "
+import json
+from pathlib import Path
+src = Path('data/v3_bugopt/sft_train_4k.jsonl')
+dst = Path('data/v3_bugopt/sft_train_4k_curated.jsonl')
+kept = []
+dropped_short_think = 0
+for ln in src.read_text().splitlines():
+    if not ln.strip():
+        continue
+    r = json.loads(ln)
+    is_dir = bool(r.get('is_direct')) or not bool(r.get('reasoning'))
+    if not is_dir and len(r.get('reasoning') or '') < 550:
+        dropped_short_think += 1
+        continue
+    kept.append(ln)
+    if r.get('bucket') == 'bucket3_direct_code':
+        kept.append(ln)
+dst.write_text('\\n'.join(kept) + '\\n')
+print(f'[curate-1b] Kept {{len(kept)}} rows (dropped {{dropped_short_think}} short <think> templates)')
+"
 
-echo "================ PHASE 1B: seq_len=4096, {args.steps_1b} steps ================"
+if [ "{skip_1a_flag}" = "1" ]; then
+  echo "=== Skipping Phase 1A: downloading completed stage1a_2k/ckpt_{args.steps_1a} from {args.hf_repo} ==="
+  mkdir -p runs/v3_bugopt/stage1a_2k
+  python3 -c "
+from huggingface_hub import hf_hub_download
+for ext in ('.safetensors', '.json'):
+    hf_hub_download(repo_id='{args.hf_repo}', filename='v3_runs/stage1a_2k/ckpt_{args.steps_1a}' + ext, local_dir='runs/v3_bugopt/stage1a_2k_dl')
+"
+  mv runs/v3_bugopt/stage1a_2k_dl/v3_runs/stage1a_2k/* runs/v3_bugopt/stage1a_2k/
+else
+  echo "================ PHASE 1A: seq_len=2048, {args.steps_1a} steps ================"
+  python3 -u train_loop.py \\
+    --model Qwen/Qwen3.8-27B \\
+    --resume runs/v2_coder/ckpt_600.safetensors \\
+    --mtp-weights runs/v2_coder/model-mtp.safetensors \\
+    --code-data data/v3_bugopt/sft_train_2k.jsonl \\
+    --ext-coding-frac 0.85 --drop-truncated --respect-item-thinking --kl-on-direct \\
+    --n-coding 200 --n-per-latent-task 200 \\
+    --steps {args.steps_1a} --grad-accum 2 --seq-len 2048 --delta-chunk-size 64 \\
+    --lr 3e-5 --lora-lr 1e-5 \\
+    --lam-kl 0.15 --lam-mtp 0.15 --lam-dflash 0.02 \\
+    --thinking-mix 0.80 --ret-frac 0.25 --max-train-passes 4 \\
+    --memory-limit-gb {args.memory_limit_gb} --ckpt-every 150 --auto-resume \\
+    --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_repo} v3_runs/stage1a_2k" \\
+    --out runs/v3_bugopt/stage1a_2k
+fi
+
+echo "================ PHASE 1B (Curated 4k + Eval-Tuned): seq_len=4096, {args.steps_1b} steps ================"
 python3 -u train_loop.py \\
   --model Qwen/Qwen3.8-27B \\
   --resume runs/v3_bugopt/stage1a_2k/ckpt_{args.steps_1a}.safetensors \\
   --mtp-weights runs/v2_coder/model-mtp.safetensors \\
-  --code-data data/v3_bugopt/sft_train_4k.jsonl \\
-  --ext-coding-frac 0.85 --drop-truncated --respect-item-thinking --kl-on-direct \\
-  --n-coding 200 --n-per-latent-task 200 \\
+  --code-data data/v3_bugopt/sft_train_4k_curated.jsonl \\
+  --ext-coding-frac 0.95 --drop-truncated --respect-item-thinking \\
+  --kl-on-all --match-effort-to-len --t2-prob 0.65 \\
+  --n-coding 100 --n-per-latent-task 100 \\
   --steps {args.steps_1b} --grad-accum 2 --seq-len 4096 --delta-chunk-size 128 \\
   --lr 2e-5 --lora-lr 7e-6 \\
-  --lam-kl 0.15 --lam-mtp 0.15 --lam-dflash 0.02 \\
+  --lam-kl 0.20 --lam-mtp 0.15 --lam-dflash 0.02 \\
   --thinking-mix 0.80 --ret-frac 0.25 --max-train-passes 4 \\
   --memory-limit-gb {args.memory_limit_gb} --ckpt-every 200 --auto-resume \\
   --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_repo} v3_runs/stage1b_4k" \\
