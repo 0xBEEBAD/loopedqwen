@@ -4,14 +4,14 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 
 ---
 
-## 1. Stage 1A (`stage1a_2k/ckpt_600`) Paired vLLM Representative Grid (Live / Updating)
+## 1. Stage 1A (`stage1a_2k/ckpt_600`) Paired vLLM Representative Grid (10/10 Suites Complete)
 
-> **Deterministic Zero-Bias Paired Protocol (`scripts/vllm_eval_grid.py`):** Identical item subsets, prompts, seeds (`seed = 42 + i` on sampled suites), and graders across **Stock `Qwen3.8-27B` (`T=1`)** and **Looped v3 Stage 1A (`T=2` & `T=3`)**. Official `generation_config.json` sampling (`temp=1.0`, `top_p=0.95`, `top_k=20`, `effort=xhigh`, `24k` cap) on `LiveCodeBench v6`, `GPQA Diamond`, and `AIME 2025`; greedy (`temp=0.0`) on `EvalPlus`, `HumanEvalFix`, `AIME 2024` (`4k`), and `MMLU-Pro` (`4k`).
+> **Deterministic Zero-Bias Paired Protocol (`scripts/vllm_eval_grid.py`):** Identical item subsets, prompts, seeds (`seed = 42 + i` on sampled suites), and graders across **Stock `Qwen3.8-27B` (`T=1`)** and **Looped v3 Stage 1A (`T=2` & `T=3`)**. Official `generation_config.json` sampling (`temp=1.0`, `top_p=0.95`, `top_k=20`, `effort=xhigh`, `24k` cap) on `LiveCodeBench v6`, `GPQA Diamond`, and `AIME 2025`; greedy (`temp=0.0`) on `EvalPlus`, `HumanEvalFix`, `AIME 2024` (`4k`), and `MMLU-Pro` (`4k`). Both Stage 1A eval pods (`iqv2hdmah9gqj2`, `5vivzwyp8c4yhz`) self-terminated cleanly upon completion.
 
-| Benchmark Family & Slice | Stock `T=1` | **Looped v3 `T=2`** *(Stage 1A `ckpt_600`)* | Looped v3 `T=3` *(Stage 1A)* | Paired `T=2 vs T=1` *(+Wins / -Losses)* | Comparison vs. `v2_coder` (`ckpt_600`) / Notes |
+| Benchmark Family & Slice | Stock `T=1` | **Looped v3 `T=2`** *(Stage 1A `ckpt_600`)* | Looped v3 `T=3` *(Stage 1A)* | Paired `T=2/3 vs T=1` *(+Wins / -Losses)* | Comparison vs. `v2_coder` (`ckpt_600`) / Notes |
 |---|---:|---:|---:|---:|---|
-| **AIME 2024 (`n=30`, `4k` greedy `<think>`)** | `14/30` (`46.7%`, `17` caps, `3,309` tok) | **`16/30` (`53.3%`, `14` caps, `3,181` tok)** | `14/30` (`46.7%`, `15` caps, `3,129` tok) | **`+6.7 pp` (`+3 / -1`)** | Matches v2 `T=2` `+6.7 pp` gain (`-18%` cap hits); confirms `T=2` sweet spot |
-| **AIME 2025 Official (`n=30`, `24k`, `temp=1.0`)** | *finishing (`base_T1`)* | **`21/30` (`70.0%`, `9` caps, `11,306` tok)** | **`23/30` (`76.7%`, `10` caps, `12,300` tok)** | *updating in ~5m* | **Monotonic `T=2 → T=3` scaling (`70.0% → 76.7%`, `+6.7 pp`)!** `20/20` (`100%`) pass on uncapped `T=3` items! |
+| **AIME 2024 (`n=30`, `4k` greedy `<think>`)** | `14/30` (`46.7%`, `17` caps, `3,309` tok) | **`16/30` (`53.3%`, `14` caps, `3,181` tok)** | `14/30` (`46.7%`, `15` caps, `3,129` tok) | **`T=2: +6.7 pp` (`+3 / -1`)** | Matches v2 `T=2` `+6.7 pp` gain (`-18%` cap hits) |
+| **AIME 2025 Official (`n=30`, `24k`, `temp=1.0`)** | `21/30` (`70.0%`, `10` caps, `13,630` tok) | `21/30` (`70.0%`, `9` caps, `11,306` tok) | **`23/30` (`76.7%`, `10` caps, `12,300` tok)** | **`T=3: +6.7 pp` (`+5 / -3`)**<br>`T=2: 0.0 pp (-17.0% tok)` | **Monotonic `T=1/2 → T=3` scaling (`70.0% → 76.7%`) with `-9.8%` to `-17.0%` fewer tokens!** |
 | **GPQA Diamond Official (`n=60`, `24k`, `temp=1.0`)** | `51/60` (`85.0%`, `12` caps, `9,931` tok) | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | — | **`+1.7 pp` (`+7 / -6`)** | **`-100%` cap hits (`12 → 0`) & `-64.3%` fewer tokens (`2.9×` faster wall-clock)!** |
 | **LiveCodeBench v6 Official (`n=60` strat., `24k`, `temp=1.0`)** | `36/60` (`60.0%`, `23` caps, `14,467` tok) | **`42/60` (`70.0%`, `10` caps, `8,767` tok)** | — | **`+10.0 pp` (`+10 / -4`)** | **`-56.5%` fewer cap hits & `-39.4%` fewer tokens** (`2.3×` faster wall-clock) |
 | **MMLU-Pro (`n=140`, `10 × 14` cats, `4k` `<think>`)** | `109/140` (`77.9%`, `7` caps, `1,362` tok) | **`112/140` (`80.0%`, `7` caps, `1,288` tok)** | — | **`+2.1 pp` (`+6 / -3`)** | Broad general-reasoning lift across 14 categories (`1,656 tok/s`) |
@@ -37,7 +37,7 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 
 | Benchmark *(Official Qwen3.8 Thinking: `temp=1.0, top_p=0.95, top_k=20, effort=xhigh`)* | Official `Qwen3.8-27B` Card |Finished-Only Pass Rate *(`≤24k`)* | Stock `T=1` @ `64k` / `80k` | **Looped v3 `T=2`** @ `64k` / `80k` *(Stage 1A)* | **Looped v3 `T=3`** @ `64k` / `80k` *(Stage 1A)* |
 |---|---:|---:|---:|---:|---:|
-| **AIME 2025 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=2: 20/21 (95.2%)`<br>`T=3: 20/20 (100.0%)` | *running (`H200 80k`)* | *running (`9` capped items → `80k`)* | *running (`10` capped items → `80k`)* |
+| **AIME 2025 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 18/20 (90.0%)`<br>`T=2: 20/21 (95.2%)`<br>`T=3: 20/20 (100.0%)` | *running (`10` capped items → `80k`)* | *running (`9` capped items → `80k`)* | *running (`10` capped items → `80k`)* |
 | **AIME 2024 (`n=30`, `64k` / `80k` cap)** | `~90–93%` *(Qwen3.5/3.8)* | `T=1: 13/13 (100.0%)`<br>`T=2: 16/16 (100.0%)` | *running (`H200 80k`)* | *running (`H200 80k`)* | *running (`H200 80k`)* |
 | **LiveCodeBench v6 (`n=60` strat., `64k` / `80k` cap)** | `90.3%` *(full `n=175`)* | `T=1: 36/37 (97.3%)`<br>`T=2: 42/50 (84.0%)` | *running (`23` capped items → `80k`)* | *running (`10` capped items → `80k`)* | *(scheduled for final v3 full run)* |
 | **GPQA Diamond (`n=60`, `64k` / `80k` cap)** | `89.2%` *(full `n=198`)* | `T=1: 48/48 (100.0%)`<br>`T=2: 52/60 (86.7%)` | *running (`12` capped items → `80k`)* | **`52/60` (`86.7%`, `0` caps, `3,549` tok)** | *(scheduled for final v3 full run)* |
