@@ -34,13 +34,14 @@ A **62.8M-parameter (`240 MB`, `0.23%` of 27B) recurrent-depth adapter** (`gated
 | Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** | Looped v2 `T=3` | Base `Inkling-2-Mini` (`3p`) | Interactive `B=1` Time (`T=1` → `T=2`) |
 |---|---:|---:|---:|---:|---|
 | **HumanEval+ (`n=164`, 80×, `<think>`)** | `91.5%` (`150/164`) | **`93.3%` (`153/164`, `+1.8 pp`)** | `91.5%` (`150/164`) | `90.2%` (`148/164`) | `19.5 s` → **`16.1 s` (`18% faster`)** |
-| **MBPP+ Direct (`n=378`, thinking off)** | **`77.5%` (`293/378`, `9` caps)** | `75.1%` (`284/378`, **`0` caps**, `-51%` tok) | — | *queued* | `2.71 s` → **`1.35 s` (`2.0× faster`)** |
+| **MBPP+ (`n=378`, 80×, `<think>`)** | `82.5%` (`312/378`) | **`82.8%` (`313/378`, `+0.3 pp`)** | — | *queued* | `15.9 s` → `16.3 s` (`~1.0×`) |
 | **AIME 2022–2024 (`n=90`, `4k` cap, zero-shot OOD)** | `51.1%` (`46/90`) | **`55.6%` (`50/90`, `+4.4 pp`)** | **`55.6%` (`50/90`, `-19%` caps)** | *pending `16k` grid* | `91.0 s` → **`88.4 s` (`3% faster`)** |
 | **↳ AIME 2024 (`n=30`, `4k` cap, zero-shot OOD)** | `53.3%` (`16/30`) | **`60.0%` (`18/30`, `+6.7 pp`)** | **`63.3%` (`19/30`, `+10.0 pp`)** | *pending `16k` grid* | Monotonic depth scaling |
 | **GSM8K Visible CoT (`n=45`, `1024`-tok)** | `97.8%` (`44/45`) | **`100.0%` (`45/45`, `-50%` tok)** | **`100.0%` (`45/45`)** | `97.0%` (`485/500`) | `10.7 s` → **`5.5 s` (`1.9× faster`)** |
 | **LiveCodeBench v6 (`n=175`, `3k` cap)** | `53.1%` (`93/175`) | **`53.6%` (`90/168`)** | *`16k` running* | *queued* | — |
-| **MBPP+ Think (`n=378`)** | *running* | *queued* | — | *queued* | — |
-| **AIME 2024 & 2025 (`16k` uncapped)** | *queued* | *queued* | *queued* | *queued* | — |
+| **MBPP+ Direct (`n=378`, thinking off)** | **`77.5%` (`293/378`, `9` caps)** | `75.1%` (`284/378`, **`0` caps**, `-51%` tok) | — | *queued* | `2.71 s` → **`1.35 s` (`2.0× faster`)** |
+| **HumanEval+ Direct (`n=164`, thinking off)** | **`93.9%` (`154/164`, `3` caps)** | `86.6%` (`142/164`, **`1` cap**, `-20%` tok) | — | *queued* | `6.83 s` → **`5.55 s` (`19% faster`)** |
+| **AIME 2024 & 2025 (`16k` uncapped)** | *running* | *queued* | *queued* | *queued* | — |
 | **GPQA Diamond (`n=198`, `16k` uncapped)** | *running* | *queued* | — | *queued* | — |
 | **LiveCodeBench v6 (`n=175`, `16k` uncapped)** | *running* | *queued* | — | *queued* | — |
 

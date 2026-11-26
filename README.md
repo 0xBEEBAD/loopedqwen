@@ -13,13 +13,15 @@ At **`T=2`**, `LoopedQwen38` v2 (`ckpt_600`) beats both **stock `Qwen3.8-27B` (`
 | Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** (`ckpt_600`) | Looped v2 `T=3` (`ckpt_600`) | Base `Inkling-2-Mini` (`3p`) | `T=2` Wall-Clock vs `T=1` *(B=1 M5 Max)* |
 |---|---:|---:|---:|---:|---|
 | **HumanEval+ (`n=164`, 80×, `<think>`)** | `150/164` (`91.5%`, `725` tok) | **`153/164` (`93.3%`, `+1.8 pp`)** | `150/164` (`91.5%`) | `148/164` (`90.2%`) | **`18% faster`** (`16.1 s` vs `19.5 s`) |
-| **MBPP+ Direct (`n=378`, thinking off)** | **`293/378` (`77.5%`, `9` caps)** | `284/378` (`75.1%`, **`0` caps**, `-51%` tok) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`) |
+| **MBPP+ (`n=378`, 80×, `<think>`)** | `312/378` (`82.5%`, `589` tok) | **`313/378` (`82.8%`, `+0.3 pp`)** | — | *queued overnight* | `~1.0×` (`16.3 s` vs `15.9 s`) |
 | **AIME 2022–2024 (`n=90`, `4k` cap, OOD)** | `46/90` (`51.1%`, `3,377` tok) | **`50/90` (`55.6%`, `+4.4 pp`)** | **`50/90` (`55.6%`, `-19%` caps)** | *queued (`16k` grid)* | **`3% faster`** (`88.4 s` vs `91.0 s`) |
 | **↳ AIME 2024 (`n=30`, `4k` cap, OOD)** | `16/30` (`53.3%`) | **`18/30` (`60.0%`, `+6.7 pp`)** | **`19/30` (`63.3%`, `+10.0 pp`)** | *queued (`16k` grid)* | Monotonic `T=1 → 2 → 3` scaling |
 | **GSM8K Visible CoT (`n=45`, `1024`-tok)** | `44/45` (`97.8%`, `398` tok) | **`45/45` (`100.0%`, `-50%` tok)** | **`45/45` (`100.0%`)** | `485/500` (`97.0%`) | **`1.9× faster`** (`5.5 s` vs `10.7 s`) |
 | **LiveCodeBench v6 (`n=175`, `3k` cap)** | `93/175` (`53.1%`, `42` caps) | **`90/168` (`53.6%`, `+0.5 pp`)** | *`16k` grid running* | *queued (`16k` grid)* | `16k` uncapped grid running overnight |
+| **MBPP+ Direct (`n=378`, thinking off)** | **`293/378` (`77.5%`, `9` caps)** | `284/378` (`75.1%`, **`0` caps**, `-51%` tok) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`) |
+| **HumanEval+ Direct (`n=164`, thinking off)** | **`154/164` (`93.9%`, `3` caps)** | `142/164` (`86.6%`, **`1` cap**, `-20%` tok) | — | *queued overnight* | **`19% faster`** (`5.55 s` vs `6.83 s`) |
 
-> **Full 3-way comparable grid running now** across 3 Macs (M5 Max + M2 Max + M1 Ultra): `HumanEval+ Direct (164)`, `MBPP+ Think (378)`, `16k AIME 2024 & 2025 (60)`, `16k GPQA Diamond (198)`, `16k LiveCodeBench v6 (175)`, and unmodified **base `Inkling-2-Mini`** on the exact same prompts and graders. See [runs/V2_SCORECARD.md](runs/V2_SCORECARD.md) for full breakdowns and raw JSONL evidence.
+> **Full 3-way comparable grid running now** across 3 Macs (M5 Max + M2 Max + M1 Ultra): `16k AIME 2024 & 2025 (60)`, `16k GPQA Diamond (198)`, `16k LiveCodeBench v6 (175)`, and unmodified **base `Inkling-2-Mini`** on the exact same prompts and graders. See [runs/V2_SCORECARD.md](runs/V2_SCORECARD.md) for full breakdowns and raw JSONL evidence.
 
 ---
 
@@ -73,7 +75,7 @@ python scripts/export_mlx_serve_pack.py \
 ## Honest Caveats & Trade-Offs
 
 - **`T=2` is the recommended default; `T=3` is selective:** `T=3` gave a strong monotonic jump on zero-shot AIME 2024 (`53.3% → 60.0% → 63.3%`) and cut AIME cap hits `-19%`, whereas HumanEval+ peaked at `T=2` (`93.3%` vs `91.5%` at `T=3`).
-- **Over-compression on no-think coding (`MBPP+ Direct`):** With thinking disabled on MBPP+ (`n=378`), `T=2` eliminated all `9` runaway cap hits and cut tokens `-51%` (`28%` faster batch), but trailed stock `T=1` by `-2.4 pp` (`75.1%` vs `77.5%`). With `<think>` enabled on HumanEval+, `T=2` beat both stock Qwen3.8 and Inkling-2-Mini (`93.3%`).
+- **Use `T=2` with `<think>` enabled; keep `T=1` for no-think Direct coding:** With `<think>` on, `T=2` wins across every completed public benchmark (`HumanEval+ +1.8 pp`, `MBPP+ +0.3 pp`, `AIME 2022–24 +4.4 pp`, `AIME 2024 +6.7 pp → +10.0 pp at T=3`). With thinking disabled, `T=2` aggressively strips inline comments/prose (`-20%` to `-51%` tokens, fewer caps) and trails stock `T=1` on `MBPP+ Direct` (`-2.4 pp`) and `HumanEval+ Direct` (`-7.3 pp`). Because `T=1` is bit-identical to stock Qwen3.8, you can switch per mode with zero extra weights.
 - **Dense 27B vs. MoE footprint:** `LoopedQwen38` wraps a 27B dense 8-bit backbone (`~29.8 GB`) vs. `Inkling-2-Mini`'s `~20 GB` sparse MoE (`3.4B–5.4B` active).
 
 ---

@@ -160,29 +160,30 @@ def chart_01_hero_benchmarks() -> None:
         return plot_x + (val - vmin) / (vmax - vmin) * plot_w
 
     # ── Zone A: Public Coding & Math Reasoning (Zoomed 72% – 100%) ──
-    za_x, za_y, za_w, za_h = 48, 182, 1304, 280
+    za_x, za_y, za_w, za_h = 48, 182, 1304, 314
     parts.append(f'<rect x="{za_x}" y="{za_y}" width="{za_w}" height="{za_h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
     parts.append(f'<text x="{za_x+24}" y="{za_y+30}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T2}">PUBLIC CODING &amp; GRADE-SCHOOL MATH · ZOOMED AXIS (72% – 100%)</text>')
 
     za_min, za_max = 72.0, 101.0
     for tick in [72, 76, 80, 84, 88, 92, 96, 100]:
         gx = map_x(tick, za_min, za_max)
-        parts.append(f'<line x1="{gx:.1f}" y1="{za_y+46}" x2="{gx:.1f}" y2="{za_y+za_h-34}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
-        parts.append(f'<text x="{gx:.1f}" y="{za_y+za_h-14}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
+        parts.append(f'<line x1="{gx:.1f}" y1="{za_y+46}" x2="{gx:.1f}" y2="{za_y+za_h-32}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{gx:.1f}" y="{za_y+za_h-12}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
 
     zone_a_rows = [
         ("HumanEval+ (80×, Think)", "n=164 · EvalPlus · medium", 91.5, 93.3, 90.2, "+1.8 pp vs Qwen", "+3.1 pp vs Inkling · -21% err", True),
+        ("MBPP+ (80×, Think)", "n=378 · EvalPlus · medium", 82.5, 82.8, None, "+0.3 pp vs Qwen", "312/378 → 313/378 (+10/-9)", True),
         ("GSM8K Visible CoT", "n=45 (Qwen) · n=500 (Inkling)", 97.8, 100.0, 97.0, "+2.2 pp vs Qwen", "+3.0 pp vs Inkling · -50% tok", True),
-        ("MBPP+ Direct (No Think)", "n=378 · EvalPlus · thinking off", 77.5, 75.1, None, "-2.4 pp (honest trade-off)", "-51% tokens · 0 caps · 28% faster", False),
+        ("MBPP+ Direct (No Think)", "n=378 · Use T=1 when think off", 77.5, 75.1, None, "-2.4 pp (no-think trade-off)", "-51% tokens · 0 caps · 28% faster", False),
     ]
 
     for idx, (label, sub, base, t2, ink, b_main, b_sub, positive) in enumerate(zone_a_rows):
-        ry = za_y + 82 + idx * 68
+        ry = za_y + 74 + idx * 59
         if idx > 0:
-            parts.append(f'<line x1="{za_x+20}" y1="{ry-34}" x2="{za_x+za_w-20}" y2="{ry-34}" stroke="{GRID}" stroke-width="1"/>')
+            parts.append(f'<line x1="{za_x+20}" y1="{ry-29}" x2="{za_x+za_w-20}" y2="{ry-29}" stroke="{GRID}" stroke-width="1"/>')
 
-        parts.append(f'<text x="{za_x+24}" y="{ry-2}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
-        parts.append(f'<text x="{za_x+24}" y="{ry+16}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
+        parts.append(f'<text x="{za_x+24}" y="{ry-2}" font-family="{FONT_SANS}" font-size="15.5" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
+        parts.append(f'<text x="{za_x+24}" y="{ry+15}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
         parts.append(f'<line x1="{plot_x}" y1="{ry+4}" x2="{plot_x+plot_w}" y2="{ry+4}" stroke="#1B2744" stroke-width="6" stroke-linecap="round"/>')
 
         x_base = map_x(base, za_min, za_max)
@@ -195,16 +196,21 @@ def chart_01_hero_benchmarks() -> None:
             parts.append(f'<text x="{x_ink - 13:.1f}" y="{ry+8}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_INK}">{ink:.1f}%</text>')
 
         if positive:
-            parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2 - 11:.1f}" y2="{ry+4}" stroke="url(#t2Grad)" stroke-width="5" stroke-linecap="round" marker-end="url(#arrowCyan)"/>')
+            if x_t2 - x_base > 22:
+                parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2 - 11:.1f}" y2="{ry+4}" stroke="url(#t2Grad)" stroke-width="5" stroke-linecap="round" marker-end="url(#arrowCyan)"/>')
+            else:
+                parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2:.1f}" y2="{ry+4}" stroke="{C_T2}" stroke-width="4"/>')
             parts.append(f'<circle cx="{x_base:.1f}" cy="{ry+4}" r="7.5" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="2.5"/>')
-            parts.append(f'<text x="{x_base:.1f}" y="{ry-11}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
+            if ink is not None:
+                parts.append(f'<text x="{x_base:.1f}" y="{ry-11}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
+            else:
+                parts.append(f'<text x="{x_base - 14:.1f}" y="{ry+8}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
             parts.append(f'<circle cx="{x_t2:.1f}" cy="{ry+4}" r="9" fill="{C_T2}" stroke="#E0F2FE" stroke-width="2.2"/>')
             if t2 >= 99.5:
                 parts.append(f'<text x="{x_t2:.1f}" y="{ry-12}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
             else:
                 parts.append(f'<text x="{x_t2 + 15:.1f}" y="{ry+8}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
         else:
-            # Leftward arrow for honest MBPP+ Direct trade-off
             parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2 + 11:.1f}" y2="{ry+4}" stroke="{C_CORAL}" stroke-width="4.5" stroke-linecap="round" marker-end="url(#arrowCoral)"/>')
             parts.append(f'<circle cx="{x_base:.1f}" cy="{ry+4}" r="7.5" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="2.5"/>')
             parts.append(f'<text x="{x_base + 14:.1f}" y="{ry+8}" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
@@ -214,20 +220,20 @@ def chart_01_hero_benchmarks() -> None:
         pill_bg = "#0B1E2D" if positive else "#251422"
         pill_border = "#0EA5E9" if positive else C_CORAL
         main_col = C_GREEN if positive else C_CORAL
-        parts.append(f'<rect x="{delta_col_x}" y="{ry-18}" width="316" height="44" rx="9" fill="{pill_bg}" stroke="{pill_border}" stroke-opacity="0.5" stroke-width="1"/>')
-        parts.append(f'<text x="{delta_col_x+14}" y="{ry}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{main_col}">{esc(b_main)}</text>')
-        parts.append(f'<text x="{delta_col_x+14}" y="{ry+17}" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(b_sub)}</text>')
+        parts.append(f'<rect x="{delta_col_x}" y="{ry-18}" width="316" height="42" rx="9" fill="{pill_bg}" stroke="{pill_border}" stroke-opacity="0.5" stroke-width="1"/>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry-1}" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{main_col}">{esc(b_main)}</text>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry+16}" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(b_sub)}</text>')
 
     # ── Zone B: Competition Math & Hard Coding (Zoomed 48% – 66%) ──
-    zb_x, zb_y, zb_w, zb_h = 48, 480, 1304, 260
+    zb_x, zb_y, zb_w, zb_h = 48, 510, 1304, 236
     parts.append(f'<rect x="{zb_x}" y="{zb_y}" width="{zb_w}" height="{zb_h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
-    parts.append(f'<text x="{zb_x+24}" y="{zb_y+30}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T3}">COMPETITION MATH &amp; HARD ALGORITHMS (OOD) · ZOOMED AXIS (48% – 66%)</text>')
+    parts.append(f'<text x="{zb_x+24}" y="{zb_y+28}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T3}">COMPETITION MATH &amp; HARD ALGORITHMS (OOD) · ZOOMED AXIS (48% – 66%)</text>')
 
     zb_min, zb_max = 48.0, 66.5
     for tick in [48, 51, 54, 57, 60, 63, 66]:
         gx = map_x(tick, zb_min, zb_max)
-        parts.append(f'<line x1="{gx:.1f}" y1="{zb_y+46}" x2="{gx:.1f}" y2="{zb_y+zb_h-34}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
-        parts.append(f'<text x="{gx:.1f}" y="{zb_y+zb_h-14}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
+        parts.append(f'<line x1="{gx:.1f}" y1="{zb_y+42}" x2="{gx:.1f}" y2="{zb_y+zb_h-30}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{gx:.1f}" y="{zb_y+zb_h-11}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
 
     zone_b_rows = [
         ("AIME 2024 (4k cap)", "n=30 · Zero-Shot OOD · T=3 shines", 53.3, 60.0, 63.3, "+6.7 pp (T=2) → +10.0 pp (T=3)", "16/30 → 18/30 → 19/30"),
@@ -236,9 +242,9 @@ def chart_01_hero_benchmarks() -> None:
     ]
 
     for idx, (label, sub, base, t2, t3, b_main, b_sub) in enumerate(zone_b_rows):
-        ry = zb_y + 80 + idx * 62
+        ry = zb_y + 72 + idx * 56
         if idx > 0:
-            parts.append(f'<line x1="{zb_x+20}" y1="{ry-31}" x2="{zb_x+zb_w-20}" y2="{ry-31}" stroke="{GRID}" stroke-width="1"/>')
+            parts.append(f'<line x1="{zb_x+20}" y1="{ry-28}" x2="{zb_x+zb_w-20}" y2="{ry-28}" stroke="{GRID}" stroke-width="1"/>')
 
         parts.append(f'<text x="{zb_x+24}" y="{ry-2}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
         parts.append(f'<text x="{zb_x+24}" y="{ry+16}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')

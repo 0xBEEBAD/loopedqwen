@@ -60,8 +60,9 @@ The unexpected win: **because calibrated MTP hits `3.57` accepted draft tokens/r
 | Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** | Looped v2 `T=3` | Base `Inkling-2-Mini` (`3p`) | `T=2` Wall-Clock vs `T=1` (`B=1` M5) |
 |---|---:|---:|---:|---:|---|
 | **HumanEval+ (`164`, 80×, `<think>`)** | `91.5%` (`725` tok) | **`93.3%` (`591` tok)** | `91.5%` | `90.2%` | **`18% faster`** (`16.1s` vs `19.5s`) |
+| **MBPP+ Think (`378`, 80×)** | `82.5%` (`589` tok) | **`82.8%` (`599` tok)** | — | `[FILL TOMORROW]` | `~1.0×` (`16.3s` vs `15.9s`) |
 | **MBPP+ Direct (`378`, thinking off)** | **`77.5%` (`9` caps)** | `75.1%` (**`0` caps**, `-51%` tok) | — | `[FILL TOMORROW]` | **`2.0× faster`** (`1.35s` vs `2.71s`) |
-| **MBPP+ Think (`378`)** | `[FILL TOMORROW]` | `[FILL TOMORROW]` | — | `[FILL TOMORROW]` | `[FILL TOMORROW]` |
+| **HumanEval+ Direct (`164`, thinking off)** | **`93.9%` (`3` caps)** | `86.6%` (**`1` cap**, `-20%` tok) | — | `[FILL TOMORROW]` | **`19% faster`** (`5.55s` vs `6.83s`) |
 | **AIME 2022–24 (`90`, `4k` cap, OOD)** | `51.1%` (`46/90`) | **`55.6%` (`50/90`)** | **`55.6%` (`-19%` caps)** | — | **`3% faster`** (`88.4s` vs `91.0s`) |
 | **AIME 2024 (`30`, `4k` / `16k` OOD)** | `53.3%` / `[16k]` | **`60.0%`** / `[16k]` | **`63.3%`** / `[16k]` | `[FILL TOMORROW]` | `+10.0 pp` monotonic (`4k`) |
 | **AIME 2025 (`30`, `16k` OOD)** | `[FILL TOMORROW]` | `[FILL TOMORROW]` | `[FILL TOMORROW]` | `[FILL TOMORROW]` | `[FILL TOMORROW]` |

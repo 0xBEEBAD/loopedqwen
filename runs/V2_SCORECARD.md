@@ -13,12 +13,16 @@ Evaluation and provenance log for the v2 `gated_workspace` adapter (`runs/v2_cod
 | Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** (`ckpt_600`) | Looped v2 `T=3` (`ckpt_600`) | Base `Inkling-2-Mini` (`3p`) | `T=2` End-to-End Latency vs `T=1` *(B=1 M5 Max MTP)* |
 |---|---:|---:|---:|---:|---|
 | **[HumanEval+ (`n=164`, 80×, `<think>`)](v2_coder/eval_public/humaneval_plus.jsonl)** | `150/164` (`91.5%`, `4` caps, `725` tok) | **`153/164` (`93.3%`, `+1.8 pp`, `1` cap, `591` tok)** | `150/164` (`91.5%`, `2` caps) | `148/164` (`90.2%`) | **`18% faster`** (`16.1 s` vs `19.5 s`) |
-| **MBPP+ Direct (`n=378`, 80×, thinking off)** | **`293/378` (`77.5%`, `9` caps, `100` tok)** | `284/378` (`75.1%`, `-2.4 pp`, **`0` caps**, **`49` tok**) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`; **`28% faster` batch**) |
+| **[MBPP+ (`n=378`, 80×, `<think>`)](v2_coder/eval_public/mbpp_plus.jsonl)** | `312/378` (`82.5%`, `0` caps, `589` tok) | **`313/378` (`82.8%`, `+0.3 pp`, `+10/-9`, `599` tok)** | — | *queued overnight* | `~1.0×` (`16.3 s` vs `15.9 s`) |
 | **[AIME 2022–2024 (`n=90`, `4k` cap, OOD)](v2_coder/eval_public/aime.jsonl)** | `46/90` (`51.1%`, `31` caps, `3,377` tok) | **`50/90` (`55.6%`, `+4.4 pp`, `3,243` tok)** | **`50/90` (`55.6%`, `25` caps `-19%`)** | *queued (`16k` grid)* | **`3% faster`** (`88.4 s` vs `91.0 s`) |
 | **↳ AIME 2024 (`n=30`, `4k` cap, OOD)** | `16/30` (`53.3%`, `10` caps) | **`18/30` (`60.0%`, `+6.7 pp`)** | **`19/30` (`63.3%`, `+10.0 pp`, `7` caps)** | *queued (`16k` grid)* | Monotonic `T=1 → 2 → 3` scaling |
 | **[GSM8K Visible CoT (`n=45`, `1024`-tok)](v2_coder/eval_gsm8k_cot/gsm8k_cot.jsonl)** | `44/45` (`97.8%`, `398` tok) | **`45/45` (`100.0%`, `-50%` tok, `201` tok)** | **`45/45` (`100.0%`)** | `485/500` (`97.0%`) | **`1.9× faster`** (`5.5 s` vs `10.7 s`) |
 | **[GSM8K Thinking (`n=45`, `1024`-tok)](v2_coder/eval_gsm8k_think/gsm8k_cot.jsonl)** | `44/45` (`97.8%`, `1` cap, `350` tok) | **`45/45` (`100.0%`, `0` caps, `350` tok)** | `44/45` (`97.8%`, `0` caps) | — | `~1.0×` (`9.5 s` vs `9.4 s`) |
 | **LiveCodeBench v6 (`n=175`, `3k` cap)** | `93/175` (`53.1%`, `42` caps, `2,100` tok) | **`90/168` (`53.6%`, `+0.5 pp`)** | *replaced by `16k` grid* | *queued (`16k` grid)* | `16k` uncapped grid running overnight |
+| **[MBPP+ Direct (`n=378`, thinking off)](v2_coder/eval_public/mbpp_plus_direct.jsonl)** | **`293/378` (`77.5%`, `9` caps, `100` tok)** | `284/378` (`75.1%`, `-2.4 pp`, **`0` caps**, **`49` tok**) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`; **`28%` batch**) |
+| **[HumanEval+ Direct (`n=164`, thinking off)](v2_coder/eval_public/humaneval_plus_direct.jsonl)** | **`154/164` (`93.9%`, `3` caps, `254` tok)** | `142/164` (`86.6%`, `-7.3 pp`, **`1` cap**, `204` tok) | — | *queued overnight* | **`19% faster`** (`5.55 s` vs `6.83 s`) |
+
+> **Clear Operating Pattern:** With **`<think>` enabled**, `T=2` beats Stock `T=1` on **every** completed public suite (`HumanEval+ +1.8 pp`, `MBPP+ +0.3 pp`, `AIME 2022–24 +4.4 pp`, `AIME 2024 +6.7 pp → +10.0 pp at T=3`, `GSM8K +2.2 pp`, `LCB v6 3k +0.5 pp`). With **thinking OFF (Direct)**, `T=2` suppresses inline prose/comments (`-20%` to `-51%` tokens) and trails Stock `T=1` (`-2.4 pp` MBPP+, `-7.3 pp` HE+) — so use **`T=2` for thinking mode** and fall back to bit-identical **`T=1`** for no-think Direct code.
 
 ### Detailed Per-Benchmark Public Breakdowns
 
@@ -28,19 +32,23 @@ Evaluation and provenance log for the v2 `gated_workspace` adapter (`runs/v2_cod
    - `T=3` (`ckpt_600`): `150/164` (`91.5%`, `+4/-4`), `2` caps (`-50%`), `588.9` mean tok (`-18.7%`), `69.1 tok/s` batch (`10.62 s/item`), `19.9 s` B=1 MTP.
    - Base `Inkling-2-Mini` (`3p`, unmodified snapshot `ed40e7da`): `148/164` (`90.2%`).
 
-2. **MBPP+ Direct (`n=378`, Full EvalPlus, `thinking=False` — COMPLETE on M5 Max):**
-   - `T=1` (Stock): **`293/378` (`77.5%`)**, `9` caps, `100.4` mean tok, `56.7 tok/s` batch (`669.9 s` wall, `1.77 s/item`).
-   - `T=2` (`ckpt_600`): `284/378` (`75.1%`, `-2.4 pp`), **`0` caps (`-100%`)**, **`49.4` mean tok (`-50.8%`)**, `38.8 tok/s` batch (**`480.7 s` wall = `28% faster`**, `1.27 s/item`, **`2.0× faster` B=1**).
+2. **MBPP+ (`n=378`, Full EvalPlus, `thinking=True`, `effort=medium` — COMPLETE):**
+   - `T=1` (Stock): `312/378` (`82.5%`), `0` caps, `589.0` mean tok, `119.5 tok/s` batch (`1,862.5 s` wall, `4.93 s/item`).
+   - **`T=2` (`ckpt_600`):** **`313/378` (`82.8%`, `+0.3 pp`, `+10/-9` paired)**, `3` caps, `599.4` mean tok, `89.2 tok/s` batch (`2,540.9 s` wall, `6.72 s/item`).
 
-3. **AIME 2022–2024 (`n=90`, `4k` cap, `thinking=True`, `effort=medium` — COMPLETE, ZERO AIME training data):**
+3. **No-Think Direct Coding (`MBPP+ Direct n=378` & `HumanEval+ Direct n=164`, `thinking=False` — COMPLETE):**
+   - **MBPP+ Direct:** `T=1` **`293/378` (`77.5%`, `9` caps, `100.4` tok, `669.9 s`)** vs. `T=2` `284/378` (`75.1%`, `-2.4 pp`, `+10/-19`, **`0` caps**, **`49.4` tok `-51%`**, **`480.7 s` = `28%` faster**).
+   - **HumanEval+ Direct:** `T=1` **`154/164` (`93.9%`, `3` caps, `253.5` tok)** vs. `T=2` `142/164` (`86.6%`, `-7.3 pp`, `+4/-16`, **`1` cap**, `203.7` tok `-20%`).
+
+4. **AIME 2022–2024 (`n=90`, `4k` cap, `thinking=True`, `effort=medium` — COMPLETE, ZERO AIME training data):**
    - `T=1`: `46/90` (`51.1%`) — `2022: 15/30`, `2023: 15/30`, `2024: 16/30 (53.3%)`, `31` caps, `3,376.7` tok, `131.6 tok/s` (`25.7 s/item`).
    - **`T=2`:** **`50/90` (`55.6%`, `+4.4 pp`, `+12/-8`)** — `2022: 17/30`, `2023: 15/30`, **`2024: 18/30 (60.0%, +6.7 pp)`**, `32` caps, `3,243.2` tok, `101.6 tok/s` (`31.9 s/item`, `88.4 s` vs `91.0 s` B=1 = `3% faster`).
    - **`T=3`:** **`50/90` (`55.6%`, `+4.4 pp`, `+11/-7`)** — `2022: 15/30`, `2023: 16/30`, **`2024: 19/30 (63.3%, +10.0 pp, +6/-3)`**, **`25` caps (`-19%`)**, **`3,210.5` tok**, `86.0 tok/s` (`37.3 s/item`).
 
 ### Overnight 3-Mac Comparable Grid (In Progress — Unmodified Base `Inkling-2-Mini` Included)
 
-- **M5 Max (`128 GB`):** `HumanEval+ Direct` (`T=2` complete `142/164 = 86.6%`, `T=1` backfilling 11 server-restart aborted rows) → `MBPP+ Direct` (**COMPLETE**) → `MBPP+ Think` (`n=378`, running now: `T=1` at `296/378 = 84.1%`, `114 tok/s`) → `16k AIME 2024 & 2025` (`T=1, 2, 3`) → `16k LiveCodeBench v6` (`88..174`, `T=1, 2`) → **Unmodified Base `thinkingmachines/Inkling-2-Mini` (`3p`)** across all 8 benchmarks.
-- **M2 Max (`64 GB`):** `16k GPQA Diamond` (`n=198`, `xhigh`, `T=1, 2`; `T=1` at `16/198 = 100.0%`, `26.2 tok/s`).
+- **M5 Max (`128 GB`):** `HumanEval+ Direct` (**COMPLETE**), `MBPP+ Direct` (**COMPLETE**), `MBPP+ Think` (**COMPLETE**) → **`16k AIME 2024 & 2025` (`T=1, 2, 3`, running now!)** → `16k LiveCodeBench v6` (`88..174`, `T=1, 2`) → **Unmodified Base `thinkingmachines/Inkling-2-Mini` (`3p`)** across all 8 benchmarks.
+- **M2 Max (`64 GB`):** `16k GPQA Diamond` (`n=198`, `xhigh`, `T=1, 2`; `T=1` at `32/198 = 96.9%`, `28.9 tok/s`).
 - **M1 Ultra (`128 GB`):** `16k LiveCodeBench v6` (`0..87`, `xhigh`, `T=1, 2`, `conc=4`, `4h` timeout).
 
 ---
