@@ -122,11 +122,13 @@ def encode_supervised(
     *,
     enable_thinking: bool = False,
     reasoning_effort: str = "low",
+    drop_truncated: bool = False,
 ) -> Optional[Tuple[mx.array, int]]:
     """Encode a supervised ``(prompt[, reasoning], answer)`` or ``messages`` item.
 
     Returns ``(token_ids_[1, L], prompt_len)`` or ``None`` if the prompt alone
-    cannot leave at least 4 supervised assistant tokens within ``seq_len``.
+    cannot leave at least 4 supervised assistant tokens within ``seq_len`` (or
+    if ``drop_truncated=True`` and ``len(full_ids) > seq_len``).
     """
     if "messages" in item and isinstance(item["messages"], list) and len(item["messages"]) >= 2:
         msgs = item["messages"]
@@ -198,6 +200,8 @@ def encode_supervised(
             full_ids = prompt_ids + ans_ids
 
     if len(prompt_ids) > seq_len - 4:
+        return None
+    if drop_truncated and len(full_ids) > seq_len:
         return None
     ids = full_ids[:seq_len]
     prompt_len = len(prompt_ids)
@@ -384,7 +388,9 @@ def build_step_loss(
         decode_passes = [p for p, w in enumerate(weights) if w > 0]
         need_mtp = bool(use_mtp and (ids.shape[1] - prompt_len) >= 2)
         need_kl_logits = bool(ref_idx is not None and ref_top_lp is not None and lam_kl > 0.0)
-        skip_lm = not need_kl_logits
+        # Always keep skip_lm=True and use chunked_sparse_kl_loss so 248k-vocab
+        # logits/grads never blow up VRAM at seq_len=2048..4096.
+        skip_lm = True
         single_final_pass = decode_passes == [T - 1]
         out = model.forward_from_stem(
             anchor,
@@ -412,20 +418,18 @@ def build_step_loss(
         for p, h_or_lg in enumerate(head_list):
             if h_or_lg is None or weights[p] == 0:
                 continue
-            if skip_lm:
-                ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=64)
-            else:
-                ce = nn.losses.cross_entropy(
-                    h_or_lg.reshape(-1, h_or_lg.shape[-1]), tgt.reshape(-1)
-                ).mean()
+            ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=64)
             total = total + weights[p] * ce
             ce_terms.append(ce)
 
         # Light self-distillation / anchor KL on final pass if teacher top-K provided
         kl = mx.array(0.0)
         if need_kl_logits:
-            kl = sparse_kl_div(head_list[-1], ref_idx, ref_top_lp)
-            total = total + (0.25 * lam_kl) * kl
+            h_last = head_list[-1]
+            # Match ref_idx length (tail window of ce_slice)
+            kl_w = int(ref_idx.shape[1])
+            kl = chunked_sparse_kl_loss(model, h_last[:, -kl_w:, :], ref_idx, ref_top_lp, chunk_size=64)
+            total = total + (0.5 * lam_kl) * kl
 
         # Joint LoopMTP 2-token-ahead objective (checkpointed + chunked lm_head CE)
         mtp_loss = mx.array(0.0)
@@ -484,6 +488,12 @@ def main():
     ap.add_argument("--lam-mtp", type=float, default=0.15)
     ap.add_argument("--lam-dflash", type=float, default=0.02)
     ap.add_argument("--ret-frac", type=float, default=0.25)
+    ap.add_argument("--ext-coding-frac", type=float, default=0.35, help="Share of non-retention steps drawn from --code-data when provided (0.0-1.0)")
+    ap.add_argument("--drop-truncated", action="store_true", help="Skip items whose full tokenized length exceeds --seq-len instead of truncating mid-answer")
+    ap.add_argument("--respect-item-thinking", action="store_true", help="Use <think> iff the item provides reasoning instead of randomly dropping reasoning")
+    ap.add_argument("--kl-on-direct", action="store_true", help="Apply T=1 KL anchor on Direct (no-<think>) supervised coding steps to prevent style overwrite")
+    ap.add_argument("--force-passes", type=int, default=0, help="If >0, force every micro-batch to run exactly this many passes (useful for deterministic VRAM smoke tests)")
+    ap.add_argument("--post-ckpt-cmd", default=None, help="Optional shell command run after each checkpoint save; {ckpt} is replaced with the checkpoint path")
     ap.add_argument("--thinking-mix", type=float, default=0.60, help="Fraction of steps with native <think> enabled")
     ap.add_argument("--n-coding", type=int, default=1200)
     ap.add_argument("--n-per-latent-task", type=int, default=400)
@@ -559,22 +569,24 @@ def main():
     # Four clean optimizer groups separating LR (gates/mixers vs LoRA) and
     # weight decay (2D projections get wd=0.01; 1D gates/norms/scales get wd=0.0).
     params = model.trainable_state()
+    def _is_lora_group(k: str) -> bool:
+        return ("lora_" in k) or ("pass_delta" in k) or ("rem_delta" in k)
+
     gate_nowd_keys = [
-        k for k in params if "lora_" not in k and LoopedQwen38.is_no_weight_decay_key(k)
+        k for k in params if not _is_lora_group(k) and LoopedQwen38.is_no_weight_decay_key(k)
     ]
     gate_wd_keys = [
-        k for k in params if "lora_" not in k and not LoopedQwen38.is_no_weight_decay_key(k)
+        k for k in params if not _is_lora_group(k) and not LoopedQwen38.is_no_weight_decay_key(k)
     ]
     lora_wd_keys = [
-        k for k in params if ("lora_" in k or "pass_delta" in k or "rem_delta" in k)
-        and not LoopedQwen38.is_no_weight_decay_key(k)
+        k for k in params if _is_lora_group(k) and not LoopedQwen38.is_no_weight_decay_key(k)
     ]
     lora_nowd_keys = [
-        k for k in params if ("lora_" in k or "pass_delta" in k or "rem_delta" in k)
-        and LoopedQwen38.is_no_weight_decay_key(k)
+        k for k in params if _is_lora_group(k) and LoopedQwen38.is_no_weight_decay_key(k)
     ]
-    # Ensure exact partition of all trainable keys
+    # Ensure exact disjoint partition of all trainable keys
     assigned = set(gate_nowd_keys) | set(gate_wd_keys) | set(lora_wd_keys) | set(lora_nowd_keys)
+    assert len(assigned) == len(gate_nowd_keys) + len(gate_wd_keys) + len(lora_wd_keys) + len(lora_nowd_keys)
     for k in params:
         if k not in assigned:
             gate_nowd_keys.append(k)
@@ -646,9 +658,11 @@ def main():
             sampled_Ts: List[int] = []
 
             micro_Target = 1 if args.dry_run else max(1, args.grad_accum)
+            n_trunc_skips = 0
+            n_fallbacks = 0
             for _ in range(micro_Target):
                 # Crucial fix: sample T across ALL depths {2..max} for BOTH task and retention!
-                T = sample_depth(rng, args.max_train_passes)
+                T = args.force_passes if args.force_passes > 0 else sample_depth(rng, args.max_train_passes)
                 sampled_Ts.append(T)
                 weights = pass_weights(T, final_only=not args.multi_coda_ds)
                 use_think = rng.random() < args.thinking_mix
@@ -667,19 +681,33 @@ def main():
                     )
                     prompt_len = 0
                 else:
-                    # 65% coding (external + verified bugfixes), 35% algorithmic latent tasks
-                    r_pool = rng.random()
-                    if ext_coding and r_pool < 0.35:
-                        cand = rng.choice(ext_coding)
-                    elif r_pool < 0.70:
-                        cand = rng.choice(coding_items)
-                    else:
-                        cand = rng.choice(latent_tasks)
+                    ext_p = max(0.0, min(1.0, float(args.ext_coding_frac))) if ext_coding else 0.0
+                    rem_p = 1.0 - ext_p
+                    code_cut = ext_p + 0.54 * rem_p  # preserves 35/35/30 split when ext_p=0.35
+                    encoded = None
+                    for _try in range(16):
+                        r_pool = rng.random()
+                        if ext_coding and r_pool < ext_p:
+                            cand = rng.choice(ext_coding)
+                        elif r_pool < code_cut:
+                            cand = rng.choice(coding_items)
+                        else:
+                            cand = rng.choice(latent_tasks)
 
-                    encoded = encode_supervised(
-                        tok, cand, args.seq_len, enable_thinking=use_think, reasoning_effort=effort
-                    )
+                        cand_think = bool(cand.get("reasoning")) if args.respect_item_thinking else use_think
+                        encoded = encode_supervised(
+                            tok,
+                            cand,
+                            args.seq_len,
+                            enable_thinking=cand_think,
+                            reasoning_effort=effort,
+                            drop_truncated=args.drop_truncated,
+                        )
+                        if encoded is not None:
+                            break
+                        n_trunc_skips += 1
                     if encoded is None:
+                        n_fallbacks += 1
                         encoded = encode_supervised(
                             tok, rng.choice(latent_tasks), args.seq_len, enable_thinking=False
                         )
@@ -694,6 +722,7 @@ def main():
 
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
                 ref_idx = ref_top_lp = ref_taps = None
+                step_is_direct_sup = (not is_ret) and (not (bool(cand.get("reasoning")) if args.respect_item_thinking else use_think))
                 if is_ret:
                     L = ids.shape[1]
                     l_slice = slice(max(0, L - args.kl_window), L)
@@ -719,6 +748,18 @@ def main():
                     if ref_taps:
                         mx.eval(ref_idx, ref_top_lp, *ref_taps.values())
                     else:
+                        mx.eval(ref_idx, ref_top_lp)
+                elif step_is_direct_sup and args.kl_on_direct and args.lam_kl > 0.0:
+                    L = ids.shape[1]
+                    ce_len = max(0, (L - 1) - (prompt_len - 1))
+                    if ce_len > 0:
+                        w = min(ce_len, args.kl_window)
+                        l_slice = slice((L - 1) - w, L - 1)
+                        ref_logits = model.head_from_core(
+                            s0, ablate_coda_lora=True, ckpt=False, logit_slice=l_slice
+                        )
+                        ref_idx, ref_top_lp = extract_topk_teacher(ref_logits, k=args.kl_topk)
+                        del ref_logits
                         mx.eval(ref_idx, ref_top_lp)
                 del stem_cap
                 mx.clear_cache()
@@ -827,6 +868,11 @@ def main():
                     extra={"step": step + 1, "T_max": args.max_train_passes},
                 )
                 print(f"  saved {p}", flush=True)
+                if args.post_ckpt_cmd:
+                    import subprocess
+                    cmd = args.post_ckpt_cmd.format(ckpt=str(p))
+                    rc = subprocess.call(cmd, shell=True)
+                    print(f"  post-ckpt-cmd exited {rc}", flush=True)
             if args.auto_resume and not args.dry_run and ((step + 1) % 10 == 0):
                 bundle: Dict[str, mx.array] = {
                     f"model.{k}": v for k, v in model.trainable_state().items()
