@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B17"/>
+      <stop offset="55%" stop-color="#0E172E"/>
+      <stop offset="100%" stop-color="#080D1B"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="15%" cy="0%" r="60%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="92%" cy="12%" r="55%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="violetBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="675" fill="url(#bg)"/>
+  <rect width="1200" height="675" fill="url(#glowCyan)"/>
+  <rect width="1200" height="675" fill="url(#glowViolet)"/>
+
+  <!-- Header -->
+  <rect x="44" y="34" width="11" height="11" rx="3" fill="#38BDF8"/>
+  <text x="66" y="44" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.8" fill="#38BDF8">RUNTIME DEPTH SCALING · ONE MODEL, THREE GEARS</text>
+  <text x="44" y="96" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC" letter-spacing="-0.6">Dial Up to T=3 When the Math Gets Hard</text>
+
+  <text x="44" y="132" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19.5" fill="#94A3B8">Switch recurrent depth at runtime with one flag: stay at T=2 for coding, turn up to T=3 for hard math.</text>
+<rect x="44" y="158" width="720" height="440" rx="16" fill="#11192E" stroke="#253459" stroke-width="1.2"/>
+<text x="72" y="196" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="700" fill="#F8FAFC">AIME 2024 — Zero-Shot Test-Time Scaling</text>
+<text x="72" y="220" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#94A3B8">Zero AIME training data · +10.0 pp from T=1 → T=3 (4k cap)</text>
+<line x1="122" y1="494.0" x2="714" y2="494.0" stroke="#1E2B4A" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="108" y="499.0" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">50%</text>
+<line x1="122" y1="429.0" x2="714" y2="429.0" stroke="#1E2B4A" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="108" y="434.0" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">55%</text>
+<line x1="122" y1="364.0" x2="714" y2="364.0" stroke="#1E2B4A" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="108" y="369.0" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">60%</text>
+<line x1="122" y1="299.0" x2="714" y2="299.0" stroke="#1E2B4A" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="108" y="304.0" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">65%</text>
+<path d="M 204.0,451.1 L 418.0,364.0 L 632.0,321.1 L 632.0,520.0 L 204.0,520.0 Z" fill="#A78BFA" fill-opacity="0.14"/>
+<line x1="122" y1="451.1" x2="714" y2="451.1" stroke="#94A3B8" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="6,6"/>
+<line x1="204.0" y1="451.1" x2="418.0" y2="364.0" stroke="#38BDF8" stroke-width="5.5" stroke-linecap="round"/>
+<line x1="418.0" y1="364.0" x2="632.0" y2="321.1" stroke="#A78BFA" stroke-width="5.5" stroke-linecap="round"/>
+<circle cx="204.0" cy="451.1" r="13" fill="#94A3B8" stroke="#080D1A" stroke-width="4"/>
+<text x="204.0" y="429.1" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="24" font-weight="800" fill="#94A3B8">53.3%</text>
+<text x="204.0" y="550" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Base (T=1)</text>
+<text x="204.0" y="572" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">16 / 30</text>
+<circle cx="418.0" cy="364.0" r="13" fill="#38BDF8" stroke="#080D1A" stroke-width="4"/>
+<text x="418.0" y="342.0" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="24" font-weight="800" fill="#38BDF8">60.0%</text>
+<text x="418.0" y="316.0" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="700" fill="#34D399">+6.7 pp</text>
+<text x="418.0" y="550" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Looped T=2</text>
+<text x="418.0" y="572" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">18 / 30</text>
+<circle cx="632.0" cy="321.1" r="13" fill="#A78BFA" stroke="#080D1A" stroke-width="4"/>
+<text x="632.0" y="299.1" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="24" font-weight="800" fill="#A78BFA">63.3%</text>
+<text x="632.0" y="273.1" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="700" fill="#34D399">+10.0 pp</text>
+<text x="632.0" y="550" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Looped T=3</text>
+<text x="632.0" y="572" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#64748B">19 / 30</text>
+<rect x="788" y="158" width="368" height="440" rx="16" fill="#11192E" stroke="#253459" stroke-width="1.2"/>
+<text x="812" y="196" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" letter-spacing="1.2" fill="#38BDF8">DEPTH CHEAT SHEET</text>
+<rect x="810" y="220" width="324" height="104" rx="12" fill="#0B2438" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.4"/>
+<text x="826" y="246" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="800" fill="#38BDF8">T=2 · DEFAULT</text>
+<text x="826" y="270" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#F8FAFC">Best Coding &amp; Speed</text>
+<text x="826" y="293" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#94A3B8">93.3% HumanEval+ (peaks here)</text>
+<text x="826" y="312" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#34D399">18%–78% faster than Base</text>
+<rect x="810" y="340" width="324" height="104" rx="12" fill="#1D143B" stroke="#A78BFA" stroke-opacity="0.55" stroke-width="1.4"/>
+<text x="826" y="366" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="800" fill="#A78BFA">T=3 · HARD MATH</text>
+<text x="826" y="390" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#F8FAFC">Deep Competition Math</text>
+<text x="826" y="413" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#94A3B8">63.3% AIME 2024 (+10.0 pp)</text>
+<text x="826" y="432" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#34D399">-19% fewer 4k cap timeouts</text>
+<rect x="810" y="460" width="324" height="104" rx="12" fill="#16213B" stroke="#94A3B8" stroke-opacity="0.55" stroke-width="1.4"/>
+<text x="826" y="486" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="800" fill="#94A3B8">T=1 · STOCK</text>
+<text x="826" y="510" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#F8FAFC">Exact Base Fallback</text>
+<text x="826" y="533" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#94A3B8">Bit-identical Qwen3.8-27B</text>
+<text x="826" y="552" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#64748B">Zero overhead · same weights</text>
+
+  <!-- Footer -->
+  <line x1="44" y1="623" x2="1156" y2="623" stroke="#253459" stroke-width="1"/>
+  <text x="44" y="651" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#94A3B8">One 62.8M adapter · Switch T=1 / 2 / 3 with a single runtime config override — no retraining</text>
+  <text x="1156" y="651" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="600" fill="#38BDF8">github.com/jasontitus/loopedqwen</text>
+</svg>

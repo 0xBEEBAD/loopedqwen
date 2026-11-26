@@ -40,6 +40,10 @@
 /assets/charts/*
 !/assets/charts/*.png
 !/assets/charts/*.svg
+!/assets/charts/twitter/
+/assets/charts/twitter/*
+!/assets/charts/twitter/*.png
+!/assets/charts/twitter/*.svg
 !/release/
 /release/*
 !/release/*.md

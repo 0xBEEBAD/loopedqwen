@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B17"/>
+      <stop offset="55%" stop-color="#0E172E"/>
+      <stop offset="100%" stop-color="#080D1B"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="15%" cy="0%" r="60%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="92%" cy="12%" r="55%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="violetBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="675" fill="url(#bg)"/>
+  <rect width="1200" height="675" fill="url(#glowCyan)"/>
+  <rect width="1200" height="675" fill="url(#glowViolet)"/>
+
+  <!-- Header -->
+  <rect x="44" y="34" width="11" height="11" rx="3" fill="#38BDF8"/>
+  <text x="66" y="44" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.8" fill="#38BDF8">END-TO-END TIME TO ANSWER · BASE VS. LOOPED T=2</text>
+  <text x="44" y="96" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC" letter-spacing="-0.6">Twice the Core Depth — Yet Faster to Every Answer</text>
+
+  <text x="44" y="132" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19.5" fill="#94A3B8">Same stream speed (36.7 vs 37.1 tok/s) × far fewer thinking tokens = net faster wall-clock answers.</text>
+<rect x="44" y="156" width="1112" height="368" rx="16" fill="#11192E" stroke="#253459" stroke-width="1.2"/>
+<rect x="72" y="176" width="16" height="16" rx="4" fill="#475569"/>
+<text x="96" y="189" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#94A3B8">Qwen3.8-27B Base (T=1 · 100% baseline time)</text>
+<rect x="474" y="176" width="16" height="16" rx="4" fill="#38BDF8"/>
+<text x="498" y="189" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#38BDF8">Looped Qwen3.8 v2 (T=2 · Time to Answer)</text>
+<text x="72" y="246" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">Coding Think</text>
+<text x="72" y="268" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#64748B">-78% tokens · +14 pp</text>
+<rect x="289" y="230" width="520" height="18" rx="5" fill="#475569"/>
+<text x="821" y="244" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="600" fill="#94A3B8">34.2s</text>
+<rect x="289" y="254" width="115.6" height="22" rx="5" fill="url(#cyanBar)"/>
+<text x="416.6" y="271" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#38BDF8">7.6s</text>
+<rect x="914" y="234" width="212" height="38" rx="19" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4"/>
+<text x="1020" y="259" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#34D399">4.5× FASTER</text>
+<line x1="68" y1="290" x2="1132" y2="290" stroke="#1E2B4A" stroke-width="1"/>
+<text x="72" y="320" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">GSM8K CoT</text>
+<text x="72" y="342" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#64748B">-50% tokens · +2.2 pp</text>
+<rect x="289" y="304" width="520" height="18" rx="5" fill="#475569"/>
+<text x="821" y="318" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="600" fill="#94A3B8">14.5s</text>
+<rect x="289" y="328" width="269.0" height="22" rx="5" fill="url(#cyanBar)"/>
+<text x="570.0" y="345" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#38BDF8">7.5s</text>
+<rect x="914" y="308" width="212" height="38" rx="19" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4"/>
+<text x="1020" y="333" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#34D399">1.9× FASTER</text>
+<line x1="68" y1="364" x2="1132" y2="364" stroke="#1E2B4A" stroke-width="1"/>
+<text x="72" y="394" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">HumanEval+ (80×)</text>
+<text x="72" y="416" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#64748B">-18.5% tokens · +1.8 pp</text>
+<rect x="289" y="378" width="520" height="18" rx="5" fill="#475569"/>
+<text x="821" y="392" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="600" fill="#94A3B8">19.5s</text>
+<rect x="289" y="402" width="429.3" height="22" rx="5" fill="url(#cyanBar)"/>
+<text x="730.3" y="419" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#38BDF8">16.1s</text>
+<rect x="914" y="382" width="212" height="38" rx="19" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4"/>
+<text x="1020" y="407" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#34D399">18% FASTER</text>
+<line x1="68" y1="438" x2="1132" y2="438" stroke="#1E2B4A" stroke-width="1"/>
+<text x="72" y="468" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">AIME 2022–24</text>
+<text x="72" y="490" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#64748B">-4% tokens · +4.4 pp</text>
+<rect x="289" y="452" width="520" height="18" rx="5" fill="#475569"/>
+<text x="821" y="466" font-family="SF Mono, Menlo, monospace" font-size="14.5" font-weight="600" fill="#94A3B8">91.0s</text>
+<rect x="289" y="476" width="505.1" height="22" rx="5" fill="url(#cyanBar)"/>
+<text x="806.1" y="493" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#38BDF8">88.4s</text>
+<rect x="914" y="456" width="212" height="38" rx="19" fill="#064E3B" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4"/>
+<text x="1020" y="481" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="16" font-weight="800" fill="#34D399">3% FASTER</text>
+<rect x="44" y="544" width="1112" height="54" rx="12" fill="#0B2236" stroke="#0EA5E9" stroke-opacity="0.55" stroke-width="1.3"/>
+<text x="600.0" y="577" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#F8FAFC">Calibrated MTP keeps T=2 at <tspan fill="#38BDF8">36.7 tok/s</tspan> (vs Base <tspan fill="#94A3B8">37.1 tok/s</tspan>) — so shorter thinking means <tspan fill="#34D399">faster answers</tspan>.</text>
+
+  <!-- Footer -->
+  <line x1="44" y1="623" x2="1156" y2="623" stroke="#253459" stroke-width="1"/>
+  <text x="44" y="651" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#94A3B8">Single-stream end-to-end seconds on Apple M5 Max · Identical server &amp; MTP setup for both models</text>
+  <text x="1156" y="651" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="600" fill="#38BDF8">github.com/jasontitus/loopedqwen</text>
+</svg>

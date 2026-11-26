@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B17"/>
+      <stop offset="55%" stop-color="#0E172E"/>
+      <stop offset="100%" stop-color="#080D1B"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="15%" cy="0%" r="60%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="92%" cy="12%" r="55%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="violetBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="675" fill="url(#bg)"/>
+  <rect width="1200" height="675" fill="url(#glowCyan)"/>
+  <rect width="1200" height="675" fill="url(#glowViolet)"/>
+
+  <!-- Header -->
+  <rect x="44" y="34" width="11" height="11" rx="3" fill="#38BDF8"/>
+  <text x="66" y="44" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="700" letter-spacing="1.8" fill="#38BDF8">LOOPED QWEN3.8-27B · OPEN RELEASE</text>
+  <text x="44" y="96" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC" letter-spacing="-0.6">Smarter AND Faster With Latent Depth</text>
+
+  <text x="44" y="132" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="400" fill="#94A3B8">Looping 16 middle layers of Qwen3.8-27B via a 0.23% adapter beats Stock Qwen3.8 &amp; Inkling-2-Mini.</text>
+<rect x="44" y="166" width="356" height="356" rx="18" fill="#1A1336" stroke="#A78BFA" stroke-opacity="0.55" stroke-width="1.8"/>
+<rect x="44" y="166" width="356" height="6" rx="3" fill="#A78BFA"/>
+<text x="70" y="210" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" letter-spacing="1.4" fill="#A78BFA">ZERO-SHOT MATH</text>
+<text x="70" y="306" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="-1.6" fill="#F8FAFC">+10.0 pp</text>
+<text x="70" y="360" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="700" fill="#A78BFA">AIME 2024 (4k)</text>
+<line x1="70" y1="388" x2="374" y2="388" stroke="#253459" stroke-width="1"/>
+<text x="70" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="500" fill="#F8FAFC">53.3% Base → 60.0% (T=2)</text>
+<text x="70" y="458" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="400" fill="#94A3B8">→ 63.3% at T=3 · 0 AIME data</text>
+<rect x="422" y="166" width="356" height="356" rx="18" fill="#0B2036" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.8"/>
+<rect x="422" y="166" width="356" height="6" rx="3" fill="#38BDF8"/>
+<text x="448" y="210" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" letter-spacing="1.4" fill="#38BDF8">PUBLIC CODING</text>
+<text x="448" y="306" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="-1.6" fill="#F8FAFC">93.3%</text>
+<text x="448" y="360" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="700" fill="#38BDF8">HumanEval+ (80×)</text>
+<line x1="448" y1="388" x2="752" y2="388" stroke="#253459" stroke-width="1"/>
+<text x="448" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="500" fill="#F8FAFC">Beats Qwen3.8 Base (91.5%)</text>
+<text x="448" y="458" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="400" fill="#94A3B8">&amp; Inkling-2-Mini Base (90.2%)</text>
+<rect x="800" y="166" width="356" height="356" rx="18" fill="#062B25" stroke="#34D399" stroke-opacity="0.55" stroke-width="1.8"/>
+<rect x="800" y="166" width="356" height="6" rx="3" fill="#34D399"/>
+<text x="826" y="210" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" letter-spacing="1.4" fill="#34D399">END-TO-END LATENCY</text>
+<text x="826" y="306" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="-1.6" fill="#F8FAFC">18%–78%</text>
+<text x="826" y="360" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="700" fill="#34D399">Faster to Answer</text>
+<line x1="826" y1="388" x2="1130" y2="388" stroke="#253459" stroke-width="1"/>
+<text x="826" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="500" fill="#F8FAFC">99% of base speed (36.7 tok/s)</text>
+<text x="826" y="458" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="400" fill="#94A3B8">with far fewer thinking tokens</text>
+<rect x="44" y="544" width="1112" height="54" rx="12" fill="#11192E" stroke="#253459" stroke-width="1"/>
+<circle cx="68" cy="571" r="4.5" fill="#38BDF8"/>
+<text x="82" y="576" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="600" fill="#F8FAFC">62.8M params (0.23% of 27B)</text>
+<circle cx="366" cy="571" r="4.5" fill="#38BDF8"/>
+<text x="380" y="576" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="600" fill="#F8FAFC">~1.0 GB drop-in overlay</text>
+<circle cx="634" cy="571" r="4.5" fill="#38BDF8"/>
+<text x="648" y="576" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="600" fill="#F8FAFC">Switchable T=1 / 2 / 3 at runtime</text>
+<circle cx="952" cy="571" r="4.5" fill="#38BDF8"/>
+<text x="966" y="576" font-family="SF Mono, Menlo, monospace" font-size="14" font-weight="600" fill="#F8FAFC">Trained on 1 Mac</text>
+
+  <!-- Footer -->
+  <line x1="44" y1="623" x2="1156" y2="623" stroke="#253459" stroke-width="1"/>
+  <text x="44" y="651" font-family="SF Mono, Menlo, monospace" font-size="13.5" fill="#94A3B8">Qwen3.8-27B (8-bit) · Looped v2 ckpt_600 · Unmodified Base Inkling-2-Mini (3p)</text>
+  <text x="1156" y="651" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="600" fill="#38BDF8">github.com/jasontitus/loopedqwen</text>
+</svg>
