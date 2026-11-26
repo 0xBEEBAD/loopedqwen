@@ -27,6 +27,7 @@ from runpod_v3_train import create_train_pod, pod_is_alive
 def scp_to(host: str, port: int, src: str, dst: str) -> int:
     return subprocess.call([
         "scp",
+        "-4",
         "-i", str(Path.home() / ".ssh/id_ed25519"),
         "-P", str(port),
         "-o", "StrictHostKeyChecking=no",

@@ -86,11 +86,17 @@ def create_train_pod(
 
 
 def pod_is_alive(api_key: str, pod_id: str) -> bool:
-    try:
-        res = gql(api_key, "query($id: String!) { pod(input: {podId: $id}) { id desiredStatus } }", {"id": pod_id})
-        return bool(res.get("pod"))
-    except Exception:
-        return False
+    for attempt in range(6):
+        try:
+            res = gql(api_key, "query($id: String!) { pod(input: {podId: $id}) { id desiredStatus } }", {"id": pod_id})
+            return bool(res.get("pod"))
+        except Exception as exc:
+            msg = str(exc)
+            if "POD_NOT_FOUND" in msg or "not found" in msg.lower():
+                return False
+            # Transient local Wi-Fi / DNS blip: assume pod is still alive and retry
+            time.sleep(3 * (attempt + 1))
+    return True
 
 
 def main() -> None:

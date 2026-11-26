@@ -48,6 +48,7 @@ def ssh_capture(host: str, port: int, cmd: str, timeout_s: int = 25) -> str:
     return subprocess.check_output(
         [
             "ssh",
+            "-4",
             "-i", str(Path.home() / ".ssh/id_ed25519"),
             "-p", str(port),
             "-o", "StrictHostKeyChecking=no",
@@ -99,8 +100,9 @@ def boot_and_launch_worker(
                 ssh_pub=ssh_pub,
             )
         except RuntimeError as exc:
-            if "SUPPLY_CONSTRAINT" in str(exc):
-                print(f"[{label}] Supply constraint on {gpu_type} ({cloud_type}), trying next...", flush=True)
+            msg = str(exc)
+            if "SUPPLY_CONSTRAINT" in msg or "CONCURRENCY_EXCEEDED" in msg:
+                print(f"[{label}] Capacity/concurrency limit on {gpu_type} ({cloud_type}), trying next...", flush=True)
                 continue
             raise
 
@@ -265,6 +267,7 @@ def main() -> None:
     ap.add_argument("--ckpt-name", default="ckpt_600")
     ap.add_argument("--max-mins", type=int, default=75, help="Hard cap per parallel pod (~$4-$5 max each)")
     ap.add_argument("--sequential", action="store_true", help="Disable 2-pod parallel split")
+    ap.add_argument("--only-base-t1", action="store_true", help="Run only stock T=1 worker pod with dual kill-switches")
     ap.add_argument("--local-out", default="runs/v3_bugopt/vllm_eval_stage1a_600")
     args = ap.parse_args()
 
@@ -280,83 +283,100 @@ def main() -> None:
     t0 = time.time()
 
     try:
-        # 1. Boot Pod B (Looped T=2,3) FIRST so we validate the T=2 smoke gate in ~3m before launching T=1!
-        passes_b = "2,3,1" if args.sequential else "2,3"
-        pid_b, host_b, port_b = boot_and_launch_worker(
-            label="loop_T23",
-            passes=passes_b,
-            skip_standalone_smoke=False,
-            image=args.image,
-            hf_repo=args.hf_repo,
-            ckpt_hf_prefix=args.ckpt_hf_prefix,
-            ckpt_name=args.ckpt_name,
-            max_mins=(args.max_mins * 2 if args.sequential else args.max_mins),
-            api_key=api_key,
-            hf_token=hf_token,
-            gh_token=gh_token,
-            ssh_pub=ssh_pub,
-        )
-        active_pods["loop_T23"] = (pid_b, host_b, port_b)
+        if args.only_base_t1:
+            pid_a, host_a, port_a = boot_and_launch_worker(
+                label="base_T1",
+                passes="1",
+                skip_standalone_smoke=True,
+                image=args.image,
+                hf_repo=args.hf_repo,
+                ckpt_hf_prefix=args.ckpt_hf_prefix,
+                ckpt_name=args.ckpt_name,
+                max_mins=args.max_mins,
+                api_key=api_key,
+                hf_token=hf_token,
+                gh_token=gh_token,
+                ssh_pub=ssh_pub,
+            )
+            active_pods["base_T1"] = (pid_a, host_a, port_a)
+        else:
+            # 1. Boot Pod B (Looped T=2,3) FIRST so we validate the T=2 smoke gate in ~3m before launching T=1!
+            passes_b = "2,3,1" if args.sequential else "2,3"
+            pid_b, host_b, port_b = boot_and_launch_worker(
+                label="loop_T23",
+                passes=passes_b,
+                skip_standalone_smoke=False,
+                image=args.image,
+                hf_repo=args.hf_repo,
+                ckpt_hf_prefix=args.ckpt_hf_prefix,
+                ckpt_name=args.ckpt_name,
+                max_mins=(args.max_mins * 2 if args.sequential else args.max_mins),
+                api_key=api_key,
+                hf_token=hf_token,
+                gh_token=gh_token,
+                ssh_pub=ssh_pub,
+            )
+            active_pods["loop_T23"] = (pid_b, host_b, port_b)
 
-        # Tight 15s polling until [smoke T=2] succeeds on real CUDA hardware!
-        print("[gate] Polling Pod loop_T23 every 15s until [smoke T=2] passes...", flush=True)
-        smoke_ok = False
-        smoke_deadline = time.time() + 480
-        while time.time() < smoke_deadline:
-            time.sleep(15)
-            if not pod_alive_safe(api_key, pid_b):
-                raise RuntimeError("Pod loop_T23 died during T=2 smoke gate! Check HF vllm_grid_loop_T23.log.")
-            try:
-                out = ssh_capture(
-                    host_b,
-                    port_b,
-                    "if [ -f /workspace/vllm_grid.rc ]; then echo DONE:$(cat /workspace/vllm_grid.rc); fi; "
-                    "grep -F '[smoke T=2]' /workspace/vllm_grid.log 2>/dev/null || true; "
-                    "tail -n 4 /workspace/vllm_grid.log 2>/dev/null || true",
-                )
-            except Exception as exc:
-                print(f"[gate {(time.time()-t0):.0f}s] SSH retry ({exc})", flush=True)
-                continue
-            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-            for ln in lines:
-                if ln.startswith("DONE:"):
-                    rc_early = int(ln.split(":", 1)[1])
-                    try:
-                        full_tail = ssh_capture(host_b, port_b, "tail -n 80 /workspace/vllm_grid.log 2>/dev/null || true")
-                        print(f"[gate-crash-log]\n{full_tail}", flush=True)
-                    except Exception:
-                        pass
-                    raise RuntimeError(f"Pod loop_T23 exited early during smoke gate with rc={rc_early}: {' | '.join(lines)}")
-                if "[smoke T=2]" in ln:
-                    smoke_ok = True
-            print(f"[gate {(time.time()-t0):.0f}s] {' | '.join(lines[-3:])[-240:]}", flush=True)
-            if smoke_ok:
-                print("[gate] T=2 SMOKE GATE PASSED ON CUDA!", flush=True)
-                break
+            # Tight 15s polling until [smoke T=2] succeeds on real CUDA hardware!
+            print("[gate] Polling Pod loop_T23 every 15s until [smoke T=2] passes...", flush=True)
+            smoke_ok = False
+            smoke_deadline = time.time() + 480
+            while time.time() < smoke_deadline:
+                time.sleep(15)
+                if not pod_alive_safe(api_key, pid_b):
+                    raise RuntimeError("Pod loop_T23 died during T=2 smoke gate! Check HF vllm_grid_loop_T23.log.")
+                try:
+                    out = ssh_capture(
+                        host_b,
+                        port_b,
+                        "if [ -f /workspace/vllm_grid.rc ]; then echo DONE:$(cat /workspace/vllm_grid.rc); fi; "
+                        "grep -F '[smoke T=2]' /workspace/vllm_grid.log 2>/dev/null || true; "
+                        "tail -n 4 /workspace/vllm_grid.log 2>/dev/null || true",
+                    )
+                except Exception as exc:
+                    print(f"[gate {(time.time()-t0):.0f}s] SSH retry ({exc})", flush=True)
+                    continue
+                lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+                for ln in lines:
+                    if ln.startswith("DONE:"):
+                        rc_early = int(ln.split(":", 1)[1])
+                        try:
+                            full_tail = ssh_capture(host_b, port_b, "tail -n 80 /workspace/vllm_grid.log 2>/dev/null || true")
+                            print(f"[gate-crash-log]\n{full_tail}", flush=True)
+                        except Exception:
+                            pass
+                        raise RuntimeError(f"Pod loop_T23 exited early during smoke gate with rc={rc_early}: {' | '.join(lines)}")
+                    if "[smoke T=2]" in ln:
+                        smoke_ok = True
+                print(f"[gate {(time.time()-t0):.0f}s] {' | '.join(lines[-3:])[-240:]}", flush=True)
+                if smoke_ok:
+                    print("[gate] T=2 SMOKE GATE PASSED ON CUDA!", flush=True)
+                    break
 
-        if not smoke_ok:
-            raise RuntimeError("Timed out waiting for [smoke T=2] within 480s")
+            if not smoke_ok:
+                raise RuntimeError("Timed out waiting for [smoke T=2] within 480s")
 
-        # 2. Launch Pod A (Stock T=1 baseline) in parallel for ~2x faster wall-clock at same GPU-hr cost!
-        if not args.sequential:
-            try:
-                pid_a, host_a, port_a = boot_and_launch_worker(
-                    label="base_T1",
-                    passes="1",
-                    skip_standalone_smoke=True,
-                    image=args.image,
-                    hf_repo=args.hf_repo,
-                    ckpt_hf_prefix=args.ckpt_hf_prefix,
-                    ckpt_name=args.ckpt_name,
-                    max_mins=args.max_mins,
-                    api_key=api_key,
-                    hf_token=hf_token,
-                    gh_token=gh_token,
-                    ssh_pub=ssh_pub,
-                )
-                active_pods["base_T1"] = (pid_a, host_a, port_a)
-            except Exception as exc:
-                print(f"[warn] Parallel base_T1 pod unavailable ({exc}); will run T=1 sequentially if needed.", flush=True)
+            # 2. Launch Pod A (Stock T=1 baseline) in parallel for ~2x faster wall-clock at same GPU-hr cost!
+            if not args.sequential:
+                try:
+                    pid_a, host_a, port_a = boot_and_launch_worker(
+                        label="base_T1",
+                        passes="1",
+                        skip_standalone_smoke=True,
+                        image=args.image,
+                        hf_repo=args.hf_repo,
+                        ckpt_hf_prefix=args.ckpt_hf_prefix,
+                        ckpt_name=args.ckpt_name,
+                        max_mins=args.max_mins,
+                        api_key=api_key,
+                        hf_token=hf_token,
+                        gh_token=gh_token,
+                        ssh_pub=ssh_pub,
+                    )
+                    active_pods["base_T1"] = (pid_a, host_a, port_a)
+                except Exception as exc:
+                    print(f"[warn] Parallel base_T1 pod unavailable ({exc}); will run T=1 sequentially if needed.", flush=True)
 
         # 3. Monitor all active pods every 30s; terminate each pod the instant its work finishes
         deadline = time.time() + (args.max_mins * 60) + 240

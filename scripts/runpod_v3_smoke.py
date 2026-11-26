@@ -50,16 +50,30 @@ def gql(api_key: str, query: str, variables: dict | None = None) -> dict:
     payload = {"query": query}
     if variables is not None:
         payload["variables"] = variables
-    req = urllib.request.Request(
-        f"https://api.runpod.io/graphql?api_key={api_key}",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "loopedqwen-v3-smoke"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode())
-    if "errors" in data:
-        raise RuntimeError(f"RunPod GraphQL error: {data['errors']}")
-    return data["data"]
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            out = subprocess.check_output(
+                [
+                    "curl", "-4", "-sS", "-X", "POST",
+                    f"https://api.runpod.io/graphql?api_key={api_key}",
+                    "-H", "Content-Type: application/json",
+                    "-A", "loopedqwen-v3-smoke",
+                    "-d", json.dumps(payload),
+                ],
+                text=True,
+                timeout=30,
+            )
+            data = json.loads(out)
+            if "errors" in data:
+                raise RuntimeError(f"RunPod GraphQL error: {data['errors']}")
+            return data["data"]
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            last_err = exc
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"RunPod GraphQL unreachable after 5 IPv4 retries: {last_err}")
 
 
 def create_pod(api_key: str, *, gpu_type: str, image: str, cloud_type: str, hf_token: str, gh_token: str, ssh_pub: str) -> str:
@@ -141,6 +155,7 @@ def terminate_pod(api_key: str, pod_id: str) -> None:
 def ssh_run(host: str, port: int, cmd: str, timeout_s: int = 900) -> int:
     ssh_cmd = [
         "ssh",
+        "-4",
         "-i", str(Path.home() / ".ssh/id_ed25519"),
         "-p", str(port),
         "-o", "StrictHostKeyChecking=no",

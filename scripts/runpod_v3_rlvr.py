@@ -174,8 +174,7 @@ if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
 fi
-export UV_CACHE_DIR=/workspace/.uv_cache
-export UV_LINK_MODE=copy
+export UV_CACHE_DIR=/tmp/.uv_cache
 uv venv /opt/vllm --python 3.12 --clear
 uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
 uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
