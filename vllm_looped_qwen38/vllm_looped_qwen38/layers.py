@@ -152,8 +152,10 @@ class SlicedLoRALinear(nn.Module):
         super().__init__()
         self.base = base
         self.fp32_eval = fp32_eval
+        # Tell vLLM fusion passes to pass unquantized Tensor inputs to this wrapper,
+        # and intentionally omit `quant_method` so `process_weights_after_loading`
+        # runs only on `self.base` (never passing this wrapper as a LinearBase).
         self.requires_unquantized_input = True
-        self.quant_method = getattr(base, "quant_method", None)
         self._ranges: List[Tuple[int, int]] = []
 
         for idx, (start, end, a_t, b_eff_t) in enumerate(slices):

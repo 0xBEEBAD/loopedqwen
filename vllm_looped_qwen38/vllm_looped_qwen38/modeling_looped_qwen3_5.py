@@ -356,22 +356,30 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         for p in range(1, T):
             p_idx = p - 1
             rem_idx = T - 1 - p
-            self.workspace_entries[p - 1].load_from_ckpt(
+            we = self.workspace_entries[p - 1]
+            if next(we.buffers()).is_meta:
+                we.to_empty(device=dev)
+            else:
+                we.to(dev)
+            we.load_from_ckpt(
                 tensors,
                 p_idx=p_idx,
                 rem_idx=rem_idx,
                 per_pass=self.loop_cfg.per_pass_conditioning,
             )
-            self.workspace_entries[p - 1].to(dev)
             for i in range(ce - cs):
-                self.cross_pass_mixers[p - 1][i].load_from_ckpt(
+                mx = self.cross_pass_mixers[p - 1][i]
+                if next(mx.buffers()).is_meta:
+                    mx.to_empty(device=dev)
+                else:
+                    mx.to(dev)
+                mx.load_from_ckpt(
                     tensors,
                     step_idx=i,
                     p_idx=p_idx,
                     rem_idx=rem_idx,
                     per_pass=self.loop_cfg.per_pass_conditioning,
                 )
-                self.cross_pass_mixers[p - 1][i].to(dev)
                 n_l = _attach_layer_loras(
                     self.loop_pass_layers[p - 1][i],
                     tensors,
@@ -530,6 +538,14 @@ class LoopedQwen3_5ForCausalLM(Qwen3_5ForCausalLMBase):
         loader = AutoWeightsLoader(self)
         loaded = loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
         self.model.load_loop_adapters()
+        # Wrapping coda / loop projections in `SlicedLoRALinear` shifts their parameter
+        # qualnames from `...proj.weight` to `...proj.base.weight`; register the shifted
+        # qualnames in `loaded` so `DefaultModelLoader.track_weights_loading` verifies cleanly.
+        for name, _ in self.named_parameters():
+            if name not in loaded and ".base." in name:
+                orig_name = name.replace(".base.", ".")
+                if orig_name in loaded:
+                    loaded.add(name)
         return loaded
 
 

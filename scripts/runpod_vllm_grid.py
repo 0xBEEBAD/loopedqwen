@@ -145,6 +145,7 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 export UV_CACHE_DIR=/workspace/.uv_cache
+export UV_LINK_MODE=copy
 uv venv /opt/vllm --python 3.12 --clear
 uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
 
@@ -178,6 +179,7 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
 export HF_HUB_ENABLE_HF_TRANSFER=1
+export HF_XET_HIGH_PERFORMANCE=1
 export HF_HOME=/workspace/.cache/huggingface
 if [ -r /proc/1/environ ]; then
   eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN|RUNPOD_API_KEY|RUNPOD_POD_ID)=' | sed 's/^/export /')" || true
@@ -208,7 +210,7 @@ pid = os.environ.get('RUNPOD_POD_ID', '')
 if key and pid:
     req = urllib.request.Request(
         f'https://api.runpod.io/graphql?api_key={{key}}',
-        data=json.dumps({{'query': 'mutation($id: String!) {{ podTerminate(input: {{podId: $id}}) }}', 'variables': {{'id': pid}}}}).encode(),
+        data=json.dumps({{'query': 'mutation(\\$id: String!) {{ podTerminate(input: {{podId: \\$id}}) }}', 'variables': {{'id': pid}}}}).encode(),
         headers={{'Content-Type': 'application/json', 'User-Agent': 'v3-vllm-self-terminate'}},
     )
     try:
@@ -316,6 +318,11 @@ def main() -> None:
             for ln in lines:
                 if ln.startswith("DONE:"):
                     rc_early = int(ln.split(":", 1)[1])
+                    try:
+                        full_tail = ssh_capture(host_b, port_b, "tail -n 80 /workspace/vllm_grid.log 2>/dev/null || true")
+                        print(f"[gate-crash-log]\n{full_tail}", flush=True)
+                    except Exception:
+                        pass
                     raise RuntimeError(f"Pod loop_T23 exited early during smoke gate with rc={rc_early}: {' | '.join(lines)}")
                 if "[smoke T=2]" in ln:
                     smoke_ok = True
