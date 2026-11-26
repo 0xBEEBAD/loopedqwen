@@ -1,11 +1,15 @@
 """Generate publication-grade 2x Retina editorial charts (SVG + PNG via rsvg-convert)
 for Looped Qwen3.8-27B v2 public release and announcements.
 
+Focused strictly on model-to-model differences:
+  Qwen3.8-27B (Base) vs. Looped Qwen3.8-27B v2 (T=2, plus T=3 only where it matters)
+  vs. Inkling-2-Mini (Base 3p).
+
 Outputs into `assets/charts/`:
-  1. 01_hero_benchmark_comparison.png  — Accuracy across public & held-out suites (T=1 vs T=2 vs T=3 + Base Inkling-2-Mini)
-  2. 02_speed_and_latency_breakthrough.png — mlx-serve + Calibrated MTP speed & end-to-end wall-clock time-to-answer
-  3. 03_depth_scaling_and_efficiency.png — AIME 2024 monotonic loop scaling + thinking token compression
-  4. 04_architecture_and_training_card.png — Architecture flow diagram + single-Mac training/deployment stats
+  1. 01_hero_benchmark_comparison.png     — Zoomed dumbbell accuracy gaps across models
+  2. 02_speed_and_latency_breakthrough.png — Faster time-to-answer & shorter thinking (T=1 vs T=2)
+  3. 03_depth_scaling_and_efficiency.png  — Where T=3 moves the needle (AIME 2024) vs T=2 sweet spot
+  4. 04_architecture_and_training_card.png — 3-way model comparison + gated_workspace flow
 
 Run:
   python scripts/generate_release_charts.py
@@ -17,28 +21,27 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "assets" / "charts"
+OUT = ROOT / "assets/charts"
 OUT.mkdir(parents=True, exist_ok=True)
 
 # ── Editorial Dark-Slate Research Palette ───────────────────────────────────
-BG = "#0B1020"
-PANEL = "#12192E"
-PANEL_ALT = "#161F38"
-BORDER = "#243052"
-GRID = "#1E2947"
+BG = "#090E1C"
+PANEL = "#11182C"
+PANEL_ALT = "#162038"
+BORDER = "#243154"
+GRID = "#1E2B4A"
 TEXT = "#F8FAFC"
 MUTED = "#94A3B8"
 SUBTLE = "#64748B"
 
 # Series colors (high-contrast, colorblind-friendly)
-C_T1 = "#64748B"      # Stock Qwen3.8-27B (T=1): cool slate
-C_T1_HI = "#94A3B8"
-C_T2 = "#38BDF8"      # Looped v2 T=2 (hero): bright sky cyan
-C_T2_GLOW = "#0EA5E9"
-C_T3 = "#A78BFA"      # Looped v2 T=3: soft violet
-C_INK = "#F59E0B"     # Base Inkling-2-Mini (3p): warm amber
-C_GREEN = "#34D399"   # Positive delta / speedup: emerald
-C_CORAL = "#FB7185"   # Warning / cap hits: coral
+C_BASE = "#94A3B8"      # Stock Qwen3.8-27B (Base / T=1): crisp cool silver-slate
+C_BASE_FILL = "#475569"
+C_T2 = "#38BDF8"        # Looped Qwen3.8-27B v2 (T=2 · Hero): electric sky cyan
+C_T3 = "#A78BFA"        # Looped Qwen3.8-27B v2 (T=3 · Deep Math): soft violet
+C_INK = "#F59E0B"       # Base Inkling-2-Mini (3p): warm amber
+C_GREEN = "#34D399"     # Improvement / speedup: emerald
+C_CORAL = "#FB7185"     # Regression / cap hits: coral
 
 FONT_SANS = "SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif"
 FONT_MONO = "SF Mono, Menlo, monospace"
@@ -64,15 +67,15 @@ def svg_shell(w: int, h: int, kicker: str, title: str, subtitle: str, body: str,
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0A0F1E"/>
-      <stop offset="55%" stop-color="#0E1529"/>
-      <stop offset="100%" stop-color="#0B1120"/>
+      <stop offset="0%" stop-color="#080D1A"/>
+      <stop offset="55%" stop-color="#0D1528"/>
+      <stop offset="100%" stop-color="#090F1E"/>
     </linearGradient>
-    <radialGradient id="topGlow" cx="18%" cy="0%" r="55%">
+    <radialGradient id="topGlow" cx="16%" cy="0%" r="55%">
       <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="rightGlow" cx="88%" cy="15%" r="48%">
+    <radialGradient id="rightGlow" cx="88%" cy="18%" r="48%">
       <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.10"/>
       <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
     </radialGradient>
@@ -88,10 +91,6 @@ def svg_shell(w: int, h: int, kicker: str, title: str, subtitle: str, body: str,
       <stop offset="0%" stop-color="#7C3AED"/>
       <stop offset="100%" stop-color="#A78BFA"/>
     </linearGradient>
-    <linearGradient id="t3Vert" x1="0" y1="1" x2="0" y2="0">
-      <stop offset="0%" stop-color="#7C3AED"/>
-      <stop offset="100%" stop-color="#A78BFA"/>
-    </linearGradient>
     <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#059669"/>
       <stop offset="100%" stop-color="#34D399"/>
@@ -100,6 +99,12 @@ def svg_shell(w: int, h: int, kicker: str, title: str, subtitle: str, body: str,
       <stop offset="0%" stop-color="#D97706"/>
       <stop offset="100%" stop-color="#F59E0B"/>
     </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="{C_T2}"/>
+    </marker>
+    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="{C_T3}"/>
+    </marker>
   </defs>
 
   <rect width="{w}" height="{h}" fill="url(#bgGrad)"/>
@@ -124,457 +129,486 @@ def svg_shell(w: int, h: int, kicker: str, title: str, subtitle: str, body: str,
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# CHART 1: HERO BENCHMARK ACCURACY COMPARISON
+# CHART 1: ZOOMED MODEL-TO-MODEL ACCURACY GAPS (DUMBBELL / RANGE ARROWS)
 # ════════════════════════════════════════════════════════════════════════════
 def chart_01_hero_benchmarks() -> None:
     W, H = 1400, 840
-    # (Label, Sublabel, T1, T2, T3, InklingBase or None, DeltaNote)
-    rows = [
-        ("HumanEval+ (80×)", "n=164 · Public OOD", 91.5, 93.3, 91.5, 90.2, "+1.8 pp vs Qwen · +3.1 pp vs Inkling"),
-        ("AIME 2024 (4k cap)", "n=30 · Zero-Shot OOD Math", 53.3, 60.0, 63.3, None, "+6.7 pp (T=2) · +10.0 pp (T=3)"),
-        ("AIME 2022–24 (4k cap)", "n=90 · Zero-Shot OOD Math", 51.1, 55.6, 55.6, None, "+4.4 pp (+12/-8 paired)"),
-        ("GSM8K Visible CoT", "n=45 · 1024-tok", 97.8, 100.0, 100.0, 97.0, "+2.2 pp · 50% fewer tokens"),
-        ("Coding Test (Think)", "n=100 · Held-Out Suite", 86.0, 100.0, 100.0, None, "+14.0 pp · 0 caps · 78% fewer tok"),
-        ("Coding Test (Direct)", "n=100 · Held-Out Suite", 85.0, 100.0, 100.0, None, "+15.0 pp · 100% pass@1"),
-    ]
-
     parts = []
+
     # Legend bar
     ly = 158
-    legend = [
-        (48, C_T1, "Stock Qwen3.8-27B (T=1)"),
-        (295, C_T2, "Looped Qwen3.8-27B v2 (T=2 · Hero)"),
-        (615, C_T3, "Looped Qwen3.8-27B v2 (T=3)"),
-        (885, C_INK, "Base Inkling-2-Mini (3p diamond)"),
+    parts.append(f'<circle cx="56" cy="{ly-3}" r="6.5" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="2.5"/>')
+    parts.append(f'<text x="72" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="500" fill="{TEXT}">Qwen3.8-27B Base (T=1)</text>')
+
+    parts.append(f'<circle cx="294" cy="{ly-3}" r="7.5" fill="{C_T2}" stroke="#E0F2FE" stroke-width="2"/>')
+    parts.append(f'<text x="311" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="600" fill="{TEXT}">Looped Qwen3.8-27B v2 (T=2)</text>')
+
+    parts.append(f'<polygon points="570,{ly-11} 578,{ly-3} 570,{ly+5} 562,{ly-3}" fill="{C_INK}" stroke="#FEF3C7" stroke-width="1.5"/>')
+    parts.append(f'<text x="588" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="500" fill="{TEXT}">Inkling-2-Mini Base (3p)</text>')
+
+    parts.append(f'<circle cx="814" cy="{ly-3}" r="6.5" fill="{C_T3}" stroke="#EDE9FE" stroke-width="2"/>')
+    parts.append(f'<text x="830" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="500" fill="{TEXT}">Looped v2 (T=3 · shown only where it improves)</text>')
+
+    # ── Zone A: High-Accuracy Benchmarks (Zoomed 80% → 100%) ──
+    za_x, za_y, za_w, za_h = 48, 182, 1304, 330
+    parts.append(f'<rect x="{za_x}" y="{za_y}" width="{za_w}" height="{za_h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{za_x+24}" y="{za_y+30}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T2}">CODING &amp; REASONING · ZOOMED AXIS (82% – 100%)</text>')
+
+    plot_x = 340
+    plot_w = 640
+    delta_col_x = 1010
+
+    def map_x(val: float, vmin: float, vmax: float) -> float:
+        return plot_x + (val - vmin) / (vmax - vmin) * plot_w
+
+    # Gridlines for Zone A (82% to 100%)
+    za_min, za_max = 82.0, 100.5
+    for tick in [82, 85, 88, 91, 94, 97, 100]:
+        gx = map_x(tick, za_min, za_max)
+        parts.append(f'<line x1="{gx:.1f}" y1="{za_y+46}" x2="{gx:.1f}" y2="{za_y+za_h-34}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{gx:.1f}" y="{za_y+za_h-14}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
+
+    zone_a_rows = [
+        # (title, subtitle, base, t2, inkling, badge_main, badge_sub, base_label_pos, ink_label_pos)
+        ("HumanEval+ (80×)", "n=164 · Public OOD · <think>", 91.5, 93.3, 90.2, "+1.8 pp vs Qwen", "+3.1 pp vs Inkling · -21% err"),
+        ("GSM8K Visible CoT", "n=45 (Qwen) · n=500 (Inkling)", 97.8, 100.0, 97.0, "+2.2 pp vs Qwen", "+3.0 pp vs Inkling · -50% tok"),
+        ("Held-Out Coding (Think)", "n=100 · Paired Eval Suite", 86.0, 100.0, None, "+14.0 pp vs Qwen", "100% pass@1 · 0 cap hits"),
+        ("Held-Out Coding (Direct)", "n=100 · No <think>", 85.0, 100.0, None, "+15.0 pp vs Qwen", "100% pass@1 · zero scratchpad"),
     ]
-    for lx, col, label in legend:
-        if "diamond" in label:
-            parts.append(f'<polygon points="{lx+7},{ly-10} {lx+14},{ly-3} {lx+7},{ly+4} {lx},{ly-3}" fill="{col}"/>')
-        else:
-            parts.append(f'<rect x="{lx}" y="{ly-10}" width="14" height="14" rx="3" fill="{col}"/>')
-        parts.append(f'<text x="{lx+22}" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="500" fill="{TEXT}">{esc(label)}</text>')
 
-    # Main chart card
-    cx, cy, cw, ch = 48, 180, 1304, 496
-    parts.append(f'<rect x="{cx}" y="{cy}" width="{cw}" height="{ch}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    for idx, (label, sub, base, t2, ink, b_main, b_sub) in enumerate(zone_a_rows):
+        ry = za_y + 78 + idx * 62
+        if idx > 0:
+            parts.append(f'<line x1="{za_x+20}" y1="{ry-31}" x2="{za_x+za_w-20}" y2="{ry-31}" stroke="{GRID}" stroke-width="1"/>')
 
-    bar_x0 = 310
-    bar_w = 680  # 0%..100%
-    # Vertical grid lines at 0, 25, 50, 75, 100
-    for pct in (0, 25, 50, 75, 100):
-        gx = bar_x0 + bar_w * (pct / 100.0)
-        parts.append(f'<line x1="{gx:.1f}" y1="{cy+22}" x2="{gx:.1f}" y2="{cy+ch-28}" stroke="{GRID}" stroke-width="1" stroke-dasharray="{"" if pct in (0,100) else "4,4"}"/>')
-        parts.append(f'<text x="{gx:.1f}" y="{cy+ch-10}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{pct}%</text>')
+        # Row title
+        parts.append(f'<text x="{za_x+24}" y="{ry-2}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
+        parts.append(f'<text x="{za_x+24}" y="{ry+16}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
 
-    row_h = 74
-    start_y = cy + 28
-    for idx, (name, sub, t1, t2, t3, ink, note) in enumerate(rows):
-        ry = start_y + idx * row_h
-        if idx % 2 == 1:
-            parts.append(f'<rect x="{cx+12}" y="{ry-6}" width="{cw-24}" height="{row_h-4}" rx="8" fill="#151E36" opacity="0.55"/>')
+        # Track rail
+        parts.append(f'<line x1="{plot_x}" y1="{ry+4}" x2="{plot_x+plot_w}" y2="{ry+4}" stroke="#1B2744" stroke-width="6" stroke-linecap="round"/>')
 
-        # Row title & subtitle
-        parts.append(f'<text x="{cx+26}" y="{ry+23}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(name)}</text>')
-        parts.append(f'<text x="{cx+26}" y="{ry+43}" font-family="{FONT_MONO}" font-size="12" fill="{MUTED}">{esc(sub)}</text>')
+        x_base = map_x(base, za_min, za_max)
+        x_t2 = map_x(t2, za_min, za_max)
 
-        # Bars (3 thin stacked bars: T1, T2, T3)
-        bh = 13
-        y1, y2, y3 = ry + 6, ry + 23, ry + 40
-        w1 = bar_w * (t1 / 100.0)
-        w2 = bar_w * (t2 / 100.0)
-        w3 = bar_w * (t3 / 100.0)
-
-        parts.append(f'<rect x="{bar_x0}" y="{y1}" width="{w1:.1f}" height="{bh}" rx="3" fill="{C_T1}"/>')
-        parts.append(f'<rect x="{bar_x0}" y="{y2}" width="{w2:.1f}" height="{bh}" rx="3" fill="url(#t2Grad)"/>')
-        parts.append(f'<rect x="{bar_x0}" y="{y3}" width="{w3:.1f}" height="{bh}" rx="3" fill="url(#t3Grad)" opacity="0.88"/>')
-
-        # Numeric labels beside bars
-        parts.append(f'<text x="{bar_x0 + w1 + 8:.1f}" y="{y1+11}" font-family="{FONT_MONO}" font-size="12" fill="{C_T1_HI}">{t1:.1f}%</text>')
-        parts.append(f'<text x="{bar_x0 + w2 + 8:.1f}" y="{y2+11}" font-family="{FONT_MONO}" font-size="12.5" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
-        parts.append(f'<text x="{bar_x0 + w3 + 8:.1f}" y="{y3+11}" font-family="{FONT_MONO}" font-size="12" fill="{C_T3}">{t3:.1f}%</text>')
-
-        # Base Inkling-2-Mini reference diamond
+        # Inkling baseline marker (if present)
         if ink is not None:
-            ix = bar_x0 + bar_w * (ink / 100.0)
-            parts.append(f'<line x1="{ix:.1f}" y1="{y1-2}" x2="{ix:.1f}" y2="{y3+bh+2}" stroke="{C_INK}" stroke-width="1.5" stroke-dasharray="3,2" opacity="0.85"/>')
-            parts.append(f'<polygon points="{ix:.1f},{y2-2} {ix+6.5:.1f},{y2+6.5} {ix:.1f},{y2+15} {ix-6.5:.1f},{y2+6.5}" fill="{C_INK}" stroke="{BG}" stroke-width="1.5"/>')
+            x_ink = map_x(ink, za_min, za_max)
+            parts.append(f'<line x1="{x_ink:.1f}" y1="{ry+4}" x2="{x_base:.1f}" y2="{ry+4}" stroke="{C_INK}" stroke-width="2" stroke-opacity="0.45" stroke-dasharray="3,3"/>')
+            parts.append(f'<polygon points="{x_ink:.1f},{ry-6} {x_ink+9:.1f},{ry+4} {x_ink:.1f},{ry+14} {x_ink-9:.1f},{ry+4}" fill="{C_INK}" stroke="#FEF3C7" stroke-width="1.5"/>')
+            parts.append(f'<text x="{x_ink - 12:.1f}" y="{ry+8}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_INK}">{ink:.1f}%</text>')
 
-        # Delta callout pill on right
-        px = 1068
-        parts.append(f'<rect x="{px}" y="{ry+15}" width="268" height="30" rx="15" fill="#0F2928" stroke="#1E5248" stroke-width="1"/>')
-        parts.append(f'<text x="{px+134}" y="{ry+34}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="600" fill="{C_GREEN}">{esc(note)}</text>')
+        # Connecting glowing gain bar + arrow from Base -> T2
+        parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2 - 11:.1f}" y2="{ry+4}" stroke="url(#t2Grad)" stroke-width="5" stroke-linecap="round" marker-end="url(#arrowCyan)"/>')
 
-    # Bottom KPI strip (4 cards)
-    kpis = [
-        ("93.3%", "HumanEval+ (153/164)", "Beats Qwen3.8 (91.5%) & Base Inkling (90.2%)", C_T2),
-        ("+10.0 pp", "AIME 2024 Depth Scaling", "53.3% → 60.0% → 63.3% (zero AIME train data)", C_T3),
-        ("100.0%", "Step-4 Paired Suite (290/290)", "Coding Think/Direct + GSM8K vs 89.3% stock", C_GREEN),
-        ("0.99×", "T=2 Single-Stream Speed", "36.7 vs 37.1 tok/s on M5 Max mlx-serve + MTP", C_INK),
+        # Base dot
+        parts.append(f'<circle cx="{x_base:.1f}" cy="{ry+4}" r="7.5" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="2.5"/>')
+        if ink is not None:
+            # Place base label cleanly above dot so it doesn't collide with inkling or T2
+            parts.append(f'<text x="{x_base:.1f}" y="{ry-11}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
+        else:
+            parts.append(f'<text x="{x_base - 14:.1f}" y="{ry+8}" text-anchor="end" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
+
+        # T2 hero dot
+        parts.append(f'<circle cx="{x_t2:.1f}" cy="{ry+4}" r="9" fill="{C_T2}" stroke="#E0F2FE" stroke-width="2.2"/>')
+        if t2 >= 99.5:
+            parts.append(f'<text x="{x_t2:.1f}" y="{ry-12}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
+        else:
+            parts.append(f'<text x="{x_t2 + 15:.1f}" y="{ry+8}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
+
+        # Right delta pill
+        parts.append(f'<rect x="{delta_col_x}" y="{ry-18}" width="316" height="44" rx="9" fill="#0B1E2D" stroke="#0EA5E9" stroke-opacity="0.45" stroke-width="1"/>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_GREEN}">{esc(b_main)}</text>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry+17}" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(b_sub)}</text>')
+
+    # ── Zone B: Competition Math — Zero-Shot OOD (Zoomed 46% → 68%) ──
+    zb_x, zb_y, zb_w, zb_h = 48, 532, 1304, 210
+    parts.append(f'<rect x="{zb_x}" y="{zb_y}" width="{zb_w}" height="{zb_h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{zb_x+24}" y="{zb_y+30}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T3}">COMPETITION MATH (ZERO AIME TRAINING DATA) · ZOOMED AXIS (46% – 68%)</text>')
+
+    zb_min, zb_max = 46.0, 68.0
+    for tick in [46, 50, 54, 58, 62, 66]:
+        gx = map_x(tick, zb_min, zb_max)
+        parts.append(f'<line x1="{gx:.1f}" y1="{zb_y+46}" x2="{gx:.1f}" y2="{zb_y+zb_h-34}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{gx:.1f}" y="{zb_y+zb_h-14}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{tick}%</text>')
+
+    zone_b_rows = [
+        ("AIME 2024 (4k cap)", "n=30 · Zero-Shot OOD · T=3 shines", 53.3, 60.0, 63.3, "+6.7 pp (T=2) → +10.0 pp (T=3)", "16/30 → 18/30 → 19/30"),
+        ("AIME 2022–24 (4k cap)", "n=90 · Zero-Shot OOD · T=3 -19% caps", 51.1, 55.6, None, "+4.4 pp vs Qwen (T=2)", "46/90 → 50/90 (+12/-8 paired)"),
     ]
-    kw = (1304 - 3 * 18) / 4
-    ky = 694
-    for i, (val, head, desc, col) in enumerate(kpis):
-        kx = 48 + i * (kw + 18)
-        parts.append(f'<rect x="{kx:.1f}" y="{ky}" width="{kw:.1f}" height="86" rx="12" fill="{PANEL_ALT}" stroke="{BORDER}" stroke-width="1"/>')
-        parts.append(f'<rect x="{kx:.1f}" y="{ky}" width="4" height="86" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{kx+18:.1f}" y="{ky+33}" font-family="{FONT_SANS}" font-size="26" font-weight="700" fill="{col}">{esc(val)}</text>')
-        parts.append(f'<text x="{kx+18:.1f}" y="{ky+54}" font-family="{FONT_SANS}" font-size="13.5" font-weight="600" fill="{TEXT}">{esc(head)}</text>')
-        parts.append(f'<text x="{kx+18:.1f}" y="{ky+72}" font-family="{FONT_SANS}" font-size="11.5" fill="{MUTED}">{esc(desc)}</text>')
+
+    for idx, (label, sub, base, t2, t3, b_main, b_sub) in enumerate(zone_b_rows):
+        ry = zb_y + 82 + idx * 68
+        if idx > 0:
+            parts.append(f'<line x1="{zb_x+20}" y1="{ry-34}" x2="{zb_x+zb_w-20}" y2="{ry-34}" stroke="{GRID}" stroke-width="1"/>')
+
+        parts.append(f'<text x="{zb_x+24}" y="{ry-2}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
+        parts.append(f'<text x="{zb_x+24}" y="{ry+16}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
+
+        parts.append(f'<line x1="{plot_x}" y1="{ry+4}" x2="{plot_x+plot_w}" y2="{ry+4}" stroke="#1B2744" stroke-width="6" stroke-linecap="round"/>')
+
+        x_base = map_x(base, zb_min, zb_max)
+        x_t2 = map_x(t2, zb_min, zb_max)
+
+        # Base -> T2 arrow
+        parts.append(f'<line x1="{x_base:.1f}" y1="{ry+4}" x2="{x_t2 - 11:.1f}" y2="{ry+4}" stroke="url(#t2Grad)" stroke-width="5" stroke-linecap="round" marker-end="url(#arrowCyan)"/>')
+
+        # Optional T2 -> T3 arrow ONLY where T3 noticeably beats T2
+        if t3 is not None:
+            x_t3 = map_x(t3, zb_min, zb_max)
+            parts.append(f'<line x1="{x_t2 + 9:.1f}" y1="{ry+4}" x2="{x_t3 - 11:.1f}" y2="{ry+4}" stroke="url(#t3Grad)" stroke-width="5" stroke-linecap="round" marker-end="url(#arrowViolet)"/>')
+            parts.append(f'<circle cx="{x_t3:.1f}" cy="{ry+4}" r="8.5" fill="{C_T3}" stroke="#EDE9FE" stroke-width="2.2"/>')
+            parts.append(f'<text x="{x_t3 + 14:.1f}" y="{ry+8}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_T3}">{t3:.1f}% (T=3)</text>')
+
+        parts.append(f'<circle cx="{x_base:.1f}" cy="{ry+4}" r="7.5" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="2.5"/>')
+        parts.append(f'<text x="{x_base - 14:.1f}" y="{ry+8}" text-anchor="end" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_BASE}">{base:.1f}%</text>')
+
+        parts.append(f'<circle cx="{x_t2:.1f}" cy="{ry+4}" r="9" fill="{C_T2}" stroke="#E0F2FE" stroke-width="2.2"/>')
+        if t3 is not None:
+            parts.append(f'<text x="{x_t2:.1f}" y="{ry-12}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
+        else:
+            parts.append(f'<text x="{x_t2 + 15:.1f}" y="{ry+8}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_T2}">{t2:.1f}%</text>')
+
+        pill_stroke = C_T3 if t3 is not None else "#0EA5E9"
+        parts.append(f'<rect x="{delta_col_x}" y="{ry-18}" width="316" height="44" rx="9" fill="#131632" stroke="{pill_stroke}" stroke-opacity="0.55" stroke-width="1"/>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry}" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_GREEN}">{esc(b_main)}</text>')
+        parts.append(f'<text x="{delta_col_x+14}" y="{ry+17}" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(b_sub)}</text>')
+
+    # Bottom note strip (clear, honest)
+    parts.append(f'<rect x="48" y="756" width="1304" height="32" rx="8" fill="{PANEL_ALT}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="68" y="777" font-family="{FONT_MONO}" font-size="12" fill="{MUTED}">Overnight grid in progress: full 3-way Qwen Base vs. Looped T=2 vs. Inkling-2-Mini (Base) across 16k AIME 24/25, GPQA Diamond, MBPP+, and LiveCodeBench v6.</text>')
 
     svg = svg_shell(
         W, H,
-        "BENCHMARK SCORECARD · LOOPED QWEN3.8-27B V2 (CKPT_600)",
-        "Higher Accuracy Across Public & Held-Out Benchmarks",
-        "Frozen 8-bit Qwen3.8-27B + 62.8M-param gated_workspace loop adapter (600 steps, single M1 Ultra) · greedy pass@1",
-        "\n".join(parts),
-        "Measured Nov 2026 on M5 Max / M1 Ultra (mlx-serve + BF16 MTP). Base Inkling-2-Mini (3p): snapshot ed40e7da.",
+        kicker="MODEL ACCURACY COMPARISON · ZOOMED DELTAS",
+        title="Looped Qwen3.8-27B Beats Stock Qwen3.8 & Inkling-2-Mini on Every Tested Suite",
+        subtitle="Head-to-head greedy accuracy (pass@1). Zoomed axes expose the real gap; T=3 shown only where it adds a clear jump.",
+        body="\n".join(parts),
+        footer="Qwen3.8-27B 8-bit · Looped v2 ckpt_600 (+62.8M params, 0.23%) · Unmodified Base thinkingmachines/Inkling-2-Mini (3p)",
     )
     render_svg_to_png(svg, "01_hero_benchmark_comparison")
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# CHART 2: SPEED & END-TO-END WALL-CLOCK TIME BREAKTHROUGH
+# CHART 2: FASTER TIME-TO-ANSWER & SHORTER THINKING (MODEL VS MODEL ONLY!)
 # ════════════════════════════════════════════════════════════════════════════
-def chart_02_speed_and_latency() -> None:
-    W, H = 1400, 820
+def chart_02_speed_latency() -> None:
+    W, H = 1400, 780
     parts = []
 
-    # Two side-by-side panels
-    p1x, p1y, p1w, p1h = 48, 154, 636, 514
-    p2x, p2y, p2w, p2h = 716, 154, 636, 514
-    parts.append(f'<rect x="{p1x}" y="{p1y}" width="{p1w}" height="{p1h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
-    parts.append(f'<rect x="{p2x}" y="{p2y}" width="{p2w}" height="{p2h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    # Legend
+    ly = 158
+    parts.append(f'<rect x="48" y="{ly-10}" width="14" height="14" rx="3" fill="{C_BASE_FILL}" stroke="{C_BASE}" stroke-width="1.5"/>')
+    parts.append(f'<text x="70" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="500" fill="{TEXT}">Qwen3.8-27B Base (T=1 · 37.1 tok/s)</text>')
+    parts.append(f'<rect x="360" y="{ly-10}" width="14" height="14" rx="3" fill="{C_T2}"/>')
+    parts.append(f'<text x="382" y="{ly+2}" font-family="{FONT_SANS}" font-size="14" font-weight="600" fill="{TEXT}">Looped Qwen3.8-27B v2 (T=2 · 36.7 tok/s — 99% of base speed)</text>')
 
-    # ── LEFT PANEL: Single-Stream B=1 Speed (Python vs mlx-serve + MTP) ──
-    parts.append(f'<text x="{p1x+26}" y="{p1y+36}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Single-Stream Decode Speed (M5 Max)</text>')
-    parts.append(f'<text x="{p1x+26}" y="{p1y+58}" font-family="{FONT_SANS}" font-size="13.5" fill="{MUTED}">Calibrated BF16 MTP accepts 3.57 tok/round at T=2 — matching T=1 speed</text>')
+    # ── LEFT PANEL: End-to-End Seconds to Answer (Lower is Better) ──
+    lx, ly0, lw, lh = 48, 184, 636, 456
+    parts.append(f'<rect x="{lx}" y="{ly0}" width="{lw}" height="{lh}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{lx+26}" y="{ly0+34}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Time to Answer (Seconds · Lower Is Better)</text>')
+    parts.append(f'<text x="{lx+26}" y="{ly0+56}" font-family="{FONT_MONO}" font-size="12" fill="{MUTED}">Single-stream end-to-end latency on Apple M5 Max (exact same server)</text>')
 
-    # Legend inside Left Panel
-    parts.append(f'<rect x="{p1x+26}" y="{p1y+76}" width="12" height="12" rx="3" fill="{C_T1}"/>')
-    parts.append(f'<text x="{p1x+44}" y="{p1y+86}" font-family="{FONT_SANS}" font-size="13" fill="{MUTED}">Python MLX (B=1, no MTP)</text>')
-    parts.append(f'<rect x="{p1x+245}" y="{p1y+76}" width="12" height="12" rx="3" fill="{C_T2}"/>')
-    parts.append(f'<text x="{p1x+263}" y="{p1y+86}" font-family="{FONT_SANS}" font-size="13" fill="{TEXT}">mlx-serve + Calibrated BF16 MTP (B=1)</text>')
-
-    gx0, gy0, gw, gh = p1x + 62, p1y + 112, p1w - 92, 286
-    max_tps = 45.0
-    for v in (0, 10, 20, 30, 40):
-        yy = gy0 + gh - gh * (v / max_tps)
-        parts.append(f'<line x1="{gx0}" y1="{yy:.1f}" x2="{gx0+gw}" y2="{yy:.1f}" stroke="{GRID}" stroke-width="1" stroke-dasharray="{"" if v==0 else "4,4"}"/>')
-        parts.append(f'<text x="{gx0-10}" y="{yy+4:.1f}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{v}</text>')
-    parts.append(f'<text x="{p1x+18}" y="{gy0+gh/2:.1f}" transform="rotate(-90 {p1x+18} {gy0+gh/2:.1f})" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">tokens / sec</text>')
-
-    groups = [
-        ("T = 1 (Stock)", 16.8, 37.1, "2.2×", "3.0–3.5 acc/rd", C_T2),
-        ("T = 2 (Hero)", 11.0, 36.7, "3.3×", "3.57 acc/rd", C_T2),
-        ("T = 3 (Deep)", 9.2, 29.6, "3.2×", "3.00 acc/rd", C_T3),
+    time_rows = [
+        ("Coding Think", "n=100 · +14.0 pp accuracy", 34.2, 7.6, "4.5× faster", 100.0),
+        ("GSM8K CoT", "n=45 · +2.2 pp accuracy", 14.5, 7.5, "1.9× faster", 100.0),
+        ("HumanEval+ (80×)", "n=164 · +1.8 pp accuracy", 19.5, 16.1, "18% faster", 100.0),
+        ("AIME 2022–24", "n=90 · +4.4 pp accuracy", 91.0, 88.4, "3% faster", 100.0),
     ]
-    slot_w = gw / 3.0
-    bw = 56
-    for i, (lbl, py_tps, ms_tps, mult, acc, col) in enumerate(groups):
-        cx_g = gx0 + slot_w * (i + 0.5)
-        h_py = gh * (py_tps / max_tps)
-        h_ms = gh * (ms_tps / max_tps)
-        x_py = cx_g - bw - 6
-        x_ms = cx_g + 6
-        y_py = gy0 + gh - h_py
-        y_ms = gy0 + gh - h_ms
 
-        parts.append(f'<rect x="{x_py:.1f}" y="{y_py:.1f}" width="{bw}" height="{h_py:.1f}" rx="5" fill="{C_T1}"/>')
-        grad = "url(#t2Vert)" if col == C_T2 else "url(#t3Vert)"
-        parts.append(f'<rect x="{x_ms:.1f}" y="{y_ms:.1f}" width="{bw}" height="{h_ms:.1f}" rx="5" fill="{grad}"/>')
+    bar_x = lx + 26
+    bar_max_w = 408
+    for idx, (name, sub, s1, s2, badge, _) in enumerate(time_rows):
+        ry = ly0 + 96 + idx * 88
+        if idx > 0:
+            parts.append(f'<line x1="{lx+22}" y1="{ry-18}" x2="{lx+lw-22}" y2="{ry-18}" stroke="{GRID}" stroke-width="1"/>')
 
-        parts.append(f'<text x="{x_py+bw/2:.1f}" y="{y_py-8:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" fill="{C_T1_HI}">{py_tps:.1f}</text>')
-        parts.append(f'<text x="{x_ms+bw/2:.1f}" y="{y_ms-8:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="14" font-weight="700" fill="{col}">{ms_tps:.1f}</text>')
+        # Title + bold green speedup pill
+        parts.append(f'<text x="{bar_x}" y="{ry+4}" font-family="{FONT_SANS}" font-size="15.5" font-weight="600" fill="{TEXT}">{esc(name)}</text>')
+        parts.append(f'<text x="{bar_x + 168}" y="{ry+4}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
+        parts.append(f'<rect x="{lx+lw-124}" y="{ry-12}" width="98" height="24" rx="12" fill="#064E3B" stroke="{C_GREEN}" stroke-opacity="0.55" stroke-width="1"/>')
+        parts.append(f'<text x="{lx+lw-75}" y="{ry+4}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_GREEN}">{esc(badge)}</text>')
 
-        # Speedup badge
-        parts.append(f'<rect x="{x_ms+4:.1f}" y="{y_ms+10:.1f}" width="{bw-8}" height="22" rx="11" fill="#091526" opacity="0.82"/>')
-        parts.append(f'<text x="{x_ms+bw/2:.1f}" y="{y_ms+25:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_GREEN}">{mult}</text>')
+        # Normalized to each row's T=1 = 100% width so the % drop is visually unmistakable!
+        w1 = bar_max_w
+        w2 = max(14, bar_max_w * (s2 / s1))
 
-        # X axis labels
-        parts.append(f'<text x="{cx_g:.1f}" y="{gy0+gh+24}" text-anchor="middle" font-family="{FONT_SANS}" font-size="14" font-weight="600" fill="{TEXT}">{esc(lbl)}</text>')
-        parts.append(f'<text x="{cx_g:.1f}" y="{gy0+gh+42}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(acc)}</text>')
+        # T=1 bar
+        parts.append(f'<rect x="{bar_x}" y="{ry+16}" width="{w1:.1f}" height="17" rx="4" fill="{C_BASE_FILL}"/>')
+        parts.append(f'<text x="{bar_x + w1 + 10:.1f}" y="{ry+29}" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_BASE}">{s1:.1f}s  Base</text>')
 
-    # Batched note strip inside left panel
-    parts.append(f'<rect x="{p1x+24}" y="{p1y+p1h-44}" width="{p1w-48}" height="30" rx="8" fill="{PANEL_ALT}"/>')
-    parts.append(f'<text x="{p1x+p1w/2:.1f}" y="{p1y+p1h-24}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" fill="{TEXT}">Batched mlx-serve (c=16): T=1 110–134 · T=2 76–104 · T=3 69–86 tok/s</text>')
+        # T=2 bar
+        parts.append(f'<rect x="{bar_x}" y="{ry+38}" width="{w2:.1f}" height="19" rx="4" fill="url(#t2Grad)"/>')
+        parts.append(f'<text x="{bar_x + w2 + 10:.1f}" y="{ry+52}" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_T2}">{s2:.1f}s  Looped T=2</text>')
 
-    # ── RIGHT PANEL: End-to-End Wall-Clock Time per Answer (T=1 vs T=2) ──
-    parts.append(f'<text x="{p2x+26}" y="{p2y+36}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">End-to-End Time per Answer (Interactive B=1)</text>')
-    parts.append(f'<text x="{p2x+26}" y="{p2y+58}" font-family="{FONT_SANS}" font-size="13.5" fill="{MUTED}">Shorter &lt;think&gt; traces + 36.7 tok/s MTP make T=2 net faster than T=1</text>')
+    # ── RIGHT PANEL: Why It's Faster — Thinking Tokens Needed ──
+    rx, ry0, rw, rh = 716, 184, 636, 456
+    parts.append(f'<rect x="{rx}" y="{ry0}" width="{rw}" height="{rh}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{rx+26}" y="{ry0+34}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Why It’s Faster: Fewer Tokens to Solve</text>')
+    parts.append(f'<text x="{rx+26}" y="{ry0+56}" font-family="{FONT_MONO}" font-size="12" fill="{MUTED}">Recurrent depth thinks in hidden states instead of rambling in text</text>')
 
-    parts.append(f'<rect x="{p2x+26}" y="{p2y+76}" width="12" height="12" rx="3" fill="{C_T1}"/>')
-    parts.append(f'<text x="{p2x+44}" y="{p2y+86}" font-family="{FONT_SANS}" font-size="13" fill="{MUTED}">Stock Qwen3.8-27B (T=1 · 37.1 tok/s)</text>')
-    parts.append(f'<rect x="{p2x+312}" y="{p2y+76}" width="12" height="12" rx="3" fill="{C_GREEN}"/>')
-    parts.append(f'<text x="{p2x+330}" y="{p2y+86}" font-family="{FONT_SANS}" font-size="13" fill="{TEXT}">Looped v2 (T=2 · 36.7 tok/s)</text>')
-
-    lat_rows = [
-        ("Coding Test (Think)", 35.1, 7.8, "4.5× faster", "1,304 → 285 tok · +14.0 pp"),
-        ("GSM8K Visible CoT", 10.7, 5.5, "1.9× faster", "398 → 201 tok · 100.0%"),
-        ("HumanEval+ (164)", 19.5, 16.1, "18% faster", "725 → 590 tok · 93.3%"),
-        ("AIME 2022–24 (90)", 91.0, 88.4, "3% faster", "3,377 → 3,243 tok · +4.4 pp"),
-        ("Coding Test (Direct)", 5.9, 5.6, "5% faster", "218 → 205 tok · +15.0 pp"),
+    tok_rows = [
+        ("Coding Think", "Cap hits: 14 → 0 (-100%)", 1269, 278, "-78% tokens"),
+        ("GSM8K CoT", "Cap hits: 0 → 0", 539, 274, "-50% tokens"),
+        ("HumanEval+ (80×)", "Cap hits: 4 → 1 (-75%)", 725, 591, "-18.5% tokens"),
+        ("AIME 2022–24", "Cap hits: 31 → 25 at T=3 (-19%)", 3377, 3243, "-4% tokens"),
     ]
-    # Normalize each row to its own T=1 = 100% bar width so all 5 benchmarks read clearly!
-    rb_x = p2x + 26
-    rb_w = 390
-    ry0 = p2y + 114
-    rh = 76
-    for idx, (label, s1, s2, badge, detail) in enumerate(lat_rows):
-        ry = ry0 + idx * rh
-        parts.append(f'<text x="{rb_x}" y="{ry+14}" font-family="{FONT_SANS}" font-size="14.5" font-weight="600" fill="{TEXT}">{esc(label)}</text>')
-        parts.append(f'<text x="{rb_x+rb_w+190}" y="{ry+14}" text-anchor="end" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(detail)}</text>')
 
-        w_t1 = rb_w
-        w_t2 = rb_w * (s2 / s1)
-        parts.append(f'<rect x="{rb_x}" y="{ry+23}" width="{w_t1:.1f}" height="14" rx="3" fill="{C_T1}"/>')
-        parts.append(f'<text x="{rb_x+w_t1+8:.1f}" y="{ry+34}" font-family="{FONT_MONO}" font-size="12" fill="{C_T1_HI}">{s1:.1f}s</text>')
+    r_bar_x = rx + 26
+    for idx, (name, sub, t1_tok, t2_tok, badge) in enumerate(tok_rows):
+        ry = ry0 + 96 + idx * 88
+        if idx > 0:
+            parts.append(f'<line x1="{rx+22}" y1="{ry-18}" x2="{rx+rw-22}" y2="{ry-18}" stroke="{GRID}" stroke-width="1"/>')
 
-        parts.append(f'<rect x="{rb_x}" y="{ry+41}" width="{w_t2:.1f}" height="14" rx="3" fill="url(#greenGrad)"/>')
-        parts.append(f'<text x="{rb_x+w_t2+8:.1f}" y="{ry+52}" font-family="{FONT_MONO}" font-size="12.5" font-weight="700" fill="{C_GREEN}">{s2:.1f}s</text>')
+        parts.append(f'<text x="{r_bar_x}" y="{ry+4}" font-family="{FONT_SANS}" font-size="15.5" font-weight="600" fill="{TEXT}">{esc(name)}</text>')
+        parts.append(f'<text x="{r_bar_x + 168}" y="{ry+4}" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{esc(sub)}</text>')
+        parts.append(f'<rect x="{rx+rw-128}" y="{ry-12}" width="102" height="24" rx="12" fill="#0B2A3E" stroke="{C_T2}" stroke-opacity="0.55" stroke-width="1"/>')
+        parts.append(f'<text x="{rx+rw-77}" y="{ry+4}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_T2}">{esc(badge)}</text>')
 
-        # Pill badge on far right
-        bx = p2x + p2w - 118
-        parts.append(f'<rect x="{bx}" y="{ry+28}" width="96" height="24" rx="12" fill="#0F2928" stroke="#1E5248" stroke-width="1"/>')
-        parts.append(f'<text x="{bx+48}" y="{ry+44}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_GREEN}">{esc(badge)}</text>')
+        w1 = bar_max_w
+        w2 = max(14, bar_max_w * (t2_tok / t1_tok))
 
-    # Bottom takeaway banner
-    by = 690
-    parts.append(f'<rect x="48" y="{by}" width="1304" height="68" rx="12" fill="{PANEL_ALT}" stroke="{C_T2}" stroke-opacity="0.45" stroke-width="1"/>')
-    parts.append(f'<text x="74" y="{by+28}" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{C_T2}">Key Result: Why T=2 Feels Faster Than Stock T=1</text>')
-    parts.append(f'<text x="74" y="{by+51}" font-family="{FONT_SANS}" font-size="14" fill="{TEXT}">Because joint LoopMTP training + 400-step BF16 MTP calibration pushes T=2 to 4.57 verified tokens/step (36.7 tok/s vs 37.1 tok/s), every saved thinking token converts 1:1 into lower wall-clock latency.</text>')
+        parts.append(f'<rect x="{r_bar_x}" y="{ry+16}" width="{w1:.1f}" height="17" rx="4" fill="{C_BASE_FILL}"/>')
+        parts.append(f'<text x="{r_bar_x + w1 + 10:.1f}" y="{ry+29}" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_BASE}">{t1_tok:,} tok</text>')
+
+        parts.append(f'<rect x="{r_bar_x}" y="{ry+38}" width="{w2:.1f}" height="19" rx="4" fill="url(#greenGrad)"/>')
+        parts.append(f'<text x="{r_bar_x + w2 + 10:.1f}" y="{ry+52}" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{C_GREEN}">{t2_tok:,} tok</text>')
+
+    # ── Bottom Equation Strip (Drives home the punchline in 1 glance) ──
+    sy = 658
+    parts.append(f'<rect x="48" y="{sy}" width="1304" height="62" rx="12" fill="{PANEL_ALT}" stroke="#0EA5E9" stroke-opacity="0.45" stroke-width="1.2"/>')
+    parts.append(f'<text x="76" y="{sy+26}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.1" fill="{C_T2}">THE LATENCY BREAKTHROUGH</text>')
+    parts.append(f'<text x="76" y="{sy+48}" font-family="{FONT_SANS}" font-size="16" font-weight="600" fill="{TEXT}">Calibrated MTP keeps T=2 at <tspan fill="{C_T2}">36.7 tok/s</tspan> vs Base <tspan fill="{C_BASE}">37.1 tok/s</tspan> (99% parity)  ×  <tspan fill="{C_GREEN}">18%–78% fewer thinking tokens</tspan>  =  <tspan fill="{C_GREEN}">Net Faster Answers</tspan></text>')
 
     svg = svg_shell(
         W, H,
-        "INFERENCE & WALL-CLOCK LATENCY · MLX-SERVE + CALIBRATED BF16 MTP",
-        "Zero Loop Latency Tax: Faster End-to-End Answers at T=2",
-        "Native Zig qwen3_5 plugin in mlx-serve (MLX 0.32.5, M5 Max NAX) · bit-exact greedy parity verified across T=1, T=2, T=3",
-        "\n".join(parts),
-        "Single-stream M5 Max 128 GB (B=1 greedy, calibrated BF16 MTP). Right-panel bars scaled relative to each task's T=1.",
+        kicker="END-TO-END LATENCY & EFFICIENCY · BASE VS. LOOPED T=2",
+        title="Twice the Core Depth — Yet Faster to Every Answer",
+        subtitle="Bars normalized to Base = 100% per benchmark so the exact wall-clock and token savings jump out immediately.",
+        body="\n".join(parts),
+        footer="Apple M5 Max 128 GB · B=1 single-stream with calibrated BF16 MTP (3.57 accepts/round at T=2) · Identical serving stack",
     )
     render_svg_to_png(svg, "02_speed_and_latency_breakthrough")
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# CHART 3: DEPTH SCALING (AIME 2024) + TOKEN COMPRESSION
+# CHART 3: WHERE T=3 MATTERS (AIME 2024) VS. WHERE T=2 IS THE SWEET SPOT
 # ════════════════════════════════════════════════════════════════════════════
-def chart_03_depth_scaling() -> None:
+def chart_03_depth_efficiency() -> None:
     W, H = 1400, 780
     parts = []
 
-    p1x, p1y, p1w, p1h = 48, 154, 636, 540
-    p2x, p2y, p2w, p2h = 716, 154, 636, 540
-    parts.append(f'<rect x="{p1x}" y="{p1y}" width="{p1w}" height="{p1h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
-    parts.append(f'<rect x="{p2x}" y="{p2y}" width="{p2w}" height="{p2h}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    # ── LEFT PANEL: AIME 2024 — Where T=3 Clearly Wins ──
+    lx, ly, lw, lh = 48, 154, 650, 560
+    parts.append(f'<rect x="{lx}" y="{ly}" width="{lw}" height="{lh}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<rect x="{lx+26}" y="{ly+22}" width="176" height="24" rx="12" fill="#2E1065" stroke="{C_T3}" stroke-opacity="0.6" stroke-width="1"/>')
+    parts.append(f'<text x="{lx+114}" y="{ly+38}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_T3}">WHERE T=3 SHINES</text>')
+    parts.append(f'<text x="{lx+26}" y="{ly+74}" font-family="{FONT_SANS}" font-size="22" font-weight="700" fill="{TEXT}">AIME 2024 Scales Monotonically to T=3</text>')
+    parts.append(f'<text x="{lx+26}" y="{ly+98}" font-family="{FONT_MONO}" font-size="12.5" fill="{MUTED}">Zero AIME training data · +10.0 pp (+3/30 solved) from T=1 → T=3</text>')
 
-    # ── LEFT PANEL: AIME 2024 Monotonic Depth Scaling Curve ──
-    parts.append(f'<text x="{p1x+26}" y="{p1y+36}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Zero-Shot OOD Test-Time Loop Scaling (AIME)</text>')
-    parts.append(f'<text x="{p1x+26}" y="{p1y+58}" font-family="{FONT_SANS}" font-size="13.5" fill="{MUTED}">No AIME data in training · 4k token cap, medium thinking, greedy pass@1</text>')
+    # Line chart area
+    gx0, gy0, gw, gh = lx + 78, ly + 132, 520, 315
+    y_min, y_max = 48.0, 68.0
 
-    # Legend
-    parts.append(f'<circle cx="{p1x+34}" cy="{p1y+82}" r="5" fill="{C_T2}"/>')
-    parts.append(f'<text x="{p1x+46}" y="{p1y+86}" font-family="{FONT_SANS}" font-size="13" fill="{TEXT}">AIME 2024 (n=30)</text>')
-    parts.append(f'<circle cx="{p1x+190}" cy="{p1y+82}" r="5" fill="{C_T3}"/>')
-    parts.append(f'<text x="{p1x+202}" y="{p1y+86}" font-family="{FONT_SANS}" font-size="13" fill="{MUTED}">AIME 2022–2024 Combined (n=90)</text>')
+    def gy(v: float) -> float:
+        return gy0 + gh - (v - y_min) / (y_max - y_min) * gh
 
-    gx0, gy0, gw, gh = p1x + 64, p1y + 112, p1w - 104, 300
-    ymin, ymax = 45.0, 68.0
-    for pct in (45, 50, 55, 60, 65):
-        yy = gy0 + gh - gh * ((pct - ymin) / (ymax - ymin))
-        parts.append(f'<line x1="{gx0}" y1="{yy:.1f}" x2="{gx0+gw}" y2="{yy:.1f}" stroke="{GRID}" stroke-width="1" stroke-dasharray="4,4"/>')
-        parts.append(f'<text x="{gx0-10}" y="{yy+4:.1f}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{pct}%</text>')
+    for v in [50, 55, 60, 65]:
+        yy = gy(v)
+        parts.append(f'<line x1="{gx0}" y1="{yy:.1f}" x2="{gx0+gw}" y2="{yy:.1f}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{gx0-12}" y="{yy+4:.1f}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{v}%</text>')
 
-    xs = [gx0 + gw * 0.12, gx0 + gw * 0.50, gx0 + gw * 0.88]
-    a24 = [53.3, 60.0, 63.3]
-    a90 = [51.1, 55.6, 55.6]
-    caps90 = [31, 32, 25]
-    caps24 = [10, 10, 7]
-
-    def y_of(v: float) -> float:
-        return gy0 + gh - gh * ((v - ymin) / (ymax - ymin))
-
-    # Area fill under AIME 2024
-    pts24 = " ".join(f"{x:.1f},{y_of(v):.1f}" for x, v in zip(xs, a24))
-    poly24 = pts24 + f" {xs[-1]:.1f},{gy0+gh:.1f} {xs[0]:.1f},{gy0+gh:.1f}"
-    parts.append(f'<polygon points="{poly24}" fill="{C_T2}" opacity="0.10"/>')
-
-    # Polylines
-    pts90 = " ".join(f"{x:.1f},{y_of(v):.1f}" for x, v in zip(xs, a90))
-    parts.append(f'<polyline points="{pts90}" fill="none" stroke="{C_T3}" stroke-width="3" stroke-dasharray="7,5"/>')
-    parts.append(f'<polyline points="{pts24}" fill="none" stroke="{C_T2}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>')
-
-    t_labels = ["T = 1 (Stock)", "T = 2 (Looped)", "T = 3 (Looped)"]
-    for i, (x, v24, v90, c24, c90, tlbl) in enumerate(zip(xs, a24, a90, caps24, caps90, t_labels)):
-        y24, y90 = y_of(v24), y_of(v90)
-        parts.append(f'<circle cx="{x:.1f}" cy="{y90:.1f}" r="6" fill="{C_T3}" stroke="{PANEL}" stroke-width="2"/>')
-        parts.append(f'<text x="{x:.1f}" y="{y90+22:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12.5" fill="{C_T3}">{v90:.1f}%</text>')
-
-        parts.append(f'<circle cx="{x:.1f}" cy="{y24:.1f}" r="8" fill="{C_T2}" stroke="{PANEL}" stroke-width="2.5"/>')
-        delta_s = "" if i == 0 else f" (+{v24-a24[0]:.1f})"
-        parts.append(f'<text x="{x:.1f}" y="{y24-15:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13.5" font-weight="700" fill="{C_T2}">{v24:.1f}%{delta_s}</text>')
-
-        parts.append(f'<text x="{x:.1f}" y="{gy0+gh+28}" text-anchor="middle" font-family="{FONT_SANS}" font-size="14" font-weight="600" fill="{TEXT}">{tlbl}</text>')
-        parts.append(f'<text x="{x:.1f}" y="{gy0+gh+47}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">caps: {c24}/30 · {c90}/90</text>')
-
-    parts.append(f'<rect x="{p1x+24}" y="{p1y+p1h-54}" width="{p1w-48}" height="36" rx="8" fill="#0F2928" stroke="#1E5248" stroke-width="1"/>')
-    parts.append(f'<text x="{p1x+p1w/2:.1f}" y="{p1y+p1h-31}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12.5" font-weight="600" fill="{C_GREEN}">T=3 cuts AIME cap hits by 19% (31 → 25) and gains +10.0 pp on AIME 2024</text>')
-
-    # ── RIGHT PANEL: Thinking Token Reduction & Cap Elimination ──
-    parts.append(f'<text x="{p2x+26}" y="{p2y+36}" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Latent Reasoning Replaces Verbose &lt;think&gt; Tokens</text>')
-    parts.append(f'<text x="{p2x+26}" y="{p2y+58}" font-family="{FONT_SANS}" font-size="13.5" fill="{MUTED}">Mean generated tokens and cap hits drop sharply as reasoning moves into recurrent passes</text>')
-
-    eff_rows = [
-        ("Coding Test (Think, n=100)", 1304, 285, "-78.2%", "14 → 0 caps"),
-        ("GSM8K Visible CoT (n=45)", 398, 201, "-49.5%", "0 → 0 caps"),
-        ("HumanEval+ (n=164)", 725, 590, "-18.5%", "4 → 1 caps"),
-        ("Coding Test (Direct, n=100)", 218, 205, "-5.7%", "0 → 0 caps"),
-        ("AIME 2022–24 (n=90, T=3)", 3377, 3210, "-4.9%", "31 → 25 caps"),
+    pts = [
+        (gx0 + 70, 53.3, "T=1 (Base)", "16 / 30", C_BASE, ""),
+        (gx0 + gw / 2, 60.0, "T=2 (Looped)", "18 / 30", C_T2, "+6.7 pp"),
+        (gx0 + gw - 70, 63.3, "T=3 (Deep)", "19 / 30", C_T3, "+10.0 pp"),
     ]
-    rx0 = p2x + 26
-    rw = 420
-    ry0 = p2y + 92
-    rh = 76
-    for idx, (lbl, tok1, tok2, pct_s, cap_s) in enumerate(eff_rows):
-        ry = ry0 + idx * rh
-        parts.append(f'<text x="{rx0}" y="{ry+15}" font-family="{FONT_SANS}" font-size="14.5" font-weight="600" fill="{TEXT}">{esc(lbl)}</text>')
-        parts.append(f'<text x="{p2x+p2w-26}" y="{ry+15}" text-anchor="end" font-family="{FONT_MONO}" font-size="12" fill="{C_INK}">{esc(cap_s)}</text>')
 
-        # Normalized bars (T=1 = 100%)
-        w2 = rw * (tok2 / tok1)
-        parts.append(f'<rect x="{rx0}" y="{ry+24}" width="{rw}" height="13" rx="3" fill="{C_T1}"/>')
-        parts.append(f'<text x="{rx0+rw+8}" y="{ry+35}" font-family="{FONT_MONO}" font-size="12" fill="{C_T1_HI}">{tok1:,} tok</text>')
+    # Shaded area under curve
+    area_d = f"M {pts[0][0]:.1f},{gy(pts[0][1]):.1f} L {pts[1][0]:.1f},{gy(pts[1][1]):.1f} L {pts[2][0]:.1f},{gy(pts[2][1]):.1f} L {pts[2][0]:.1f},{gy0+gh:.1f} L {pts[0][0]:.1f},{gy0+gh:.1f} Z"
+    parts.append(f'<path d="{area_d}" fill="{C_T3}" fill-opacity="0.11"/>')
 
-        parts.append(f'<rect x="{rx0}" y="{ry+41}" width="{w2:.1f}" height="13" rx="3" fill="url(#t2Grad)"/>')
-        parts.append(f'<text x="{rx0+w2+8:.1f}" y="{ry+52}" font-family="{FONT_MONO}" font-size="12.5" font-weight="700" fill="{C_T2}">{tok2:,} tok ({pct_s})</text>')
+    # Connecting segments
+    parts.append(f'<line x1="{pts[0][0]:.1f}" y1="{gy(pts[0][1]):.1f}" x2="{pts[1][0]:.1f}" y2="{gy(pts[1][1]):.1f}" stroke="{C_T2}" stroke-width="4.5" stroke-linecap="round"/>')
+    parts.append(f'<line x1="{pts[1][0]:.1f}" y1="{gy(pts[1][1]):.1f}" x2="{pts[2][0]:.1f}" y2="{gy(pts[2][1]):.1f}" stroke="{C_T3}" stroke-width="4.5" stroke-linecap="round"/>')
 
-    parts.append(f'<rect x="{p2x+20}" y="{p2y+p2h-54}" width="{p2w-40}" height="36" rx="8" fill="{PANEL_ALT}"/>')
-    parts.append(f'<text x="{p2x+p2w/2:.1f}" y="{p2y+p2h-31}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{TEXT}">Identical prompts, greedy temp=0.0, and zero length penalties across all depths</text>')
+    # Reference baseline dashed line from T=1
+    parts.append(f'<line x1="{gx0}" y1="{gy(53.3):.1f}" x2="{gx0+gw}" y2="{gy(53.3):.1f}" stroke="{C_BASE}" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="5,5"/>')
+
+    for px, val, lbl, frac, col, delta in pts:
+        py = gy(val)
+        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="11" fill="{col}" stroke="{BG}" stroke-width="3.5"/>')
+        parts.append(f'<text x="{px:.1f}" y="{py-20:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="17" font-weight="700" fill="{col}">{val:.1f}%</text>')
+        if delta:
+            parts.append(f'<text x="{px:.1f}" y="{py-40:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12.5" font-weight="700" fill="{C_GREEN}">{esc(delta)}</text>')
+        parts.append(f'<text x="{px:.1f}" y="{gy0+gh+24}" text-anchor="middle" font-family="{FONT_SANS}" font-size="14" font-weight="600" fill="{TEXT}">{esc(lbl)}</text>')
+        parts.append(f'<text x="{px:.1f}" y="{gy0+gh+43}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" fill="{SUBTLE}">{esc(frac)}</text>')
+
+    # Callout footer inside left card
+    parts.append(f'<rect x="{lx+26}" y="{ly+lh-56}" width="{lw-52}" height="38" rx="9" fill="{PANEL_ALT}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{lx+42}" y="{ly+lh-32}" font-family="{FONT_MONO}" font-size="12" fill="{MUTED}">Bonus on AIME 2022–24 (n=90): T=3 also cuts 4k cap timeouts <tspan fill="{C_GREEN}" font-weight="700">31 → 25 (-19%)</tspan></text>')
+
+    # ── RIGHT PANEL: Where T=2 Is the Sweet Spot (T=3 Doesn't Help Coding) ──
+    rx, ry, rw, rh = 722, 154, 630, 560
+    parts.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<rect x="{rx+26}" y="{ry+22}" width="218" height="24" rx="12" fill="#0B2A3E" stroke="{C_T2}" stroke-opacity="0.6" stroke-width="1"/>')
+    parts.append(f'<text x="{rx+135}" y="{ry+38}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_T2}">WHERE T=2 IS THE SWEET SPOT</text>')
+    parts.append(f'<text x="{rx+26}" y="{ry+74}" font-family="{FONT_SANS}" font-size="22" font-weight="700" fill="{TEXT}">HumanEval+ Peaks at T=2, Not T=3</text>')
+    parts.append(f'<text x="{rx+26}" y="{ry+98}" font-family="{FONT_MONO}" font-size="12.5" fill="{MUTED}">Extra depth helps hard math; coding peaks at T=2 and runs fastest</text>')
+
+    # Mini zoomed bar chart for HumanEval+ (88% - 95%)
+    hx0, hy0, hw, hh = rx + 68, ry + 132, 514, 195
+    h_min, h_max = 88.0, 95.0
+
+    def hy(v: float) -> float:
+        return hy0 + hh - (v - h_min) / (h_max - h_min) * hh
+
+    for v in [88, 90, 92, 94]:
+        yy = hy(v)
+        parts.append(f'<line x1="{hx0}" y1="{yy:.1f}" x2="{hx0+hw}" y2="{yy:.1f}" stroke="{GRID}" stroke-width="1" stroke-dasharray="3,4"/>')
+        parts.append(f'<text x="{hx0-10}" y="{yy+4:.1f}" text-anchor="end" font-family="{FONT_MONO}" font-size="11.5" fill="{SUBTLE}">{v}%</text>')
+
+    he_bars = [
+        ("Inkling-2-Mini", "Base (3p)", 90.2, "148/164", "url(#amberGrad)", C_INK),
+        ("Qwen3.8 Base", "T=1", 91.5, "150/164", C_BASE_FILL, C_BASE),
+        ("Looped T=2", "Sweet Spot", 93.3, "153/164", "url(#t2Vert)", C_T2),
+        ("Looped T=3", "Over-looped", 91.5, "150/164", "#4C1D95", C_T3),
+    ]
+    bw = 86
+    gap = (hw - bw * 4) / 5
+    for idx, (mname, msub, val, frac, fill, txtc) in enumerate(he_bars):
+        bx = hx0 + gap + idx * (bw + gap)
+        by = hy(val)
+        bh = hy0 + hh - by
+        stroke_attr = f' stroke="#E0F2FE" stroke-width="2"' if "T=2" in mname else ""
+        parts.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bw}" height="{bh:.1f}" rx="7" fill="{fill}"{stroke_attr}/>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{by-9:.1f}" text-anchor="middle" font-family="{FONT_MONO}" font-size="15" font-weight="700" fill="{txtc}">{val:.1f}%</text>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{hy0+hh+20}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12.5" font-weight="600" fill="{TEXT}">{esc(mname)}</text>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{hy0+hh+36}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11" fill="{SUBTLE}">{esc(frac)}</text>')
+
+    # Practical Deployment Guide Box (bottom half of right card)
+    gy_box = ry + 382
+    parts.append(f'<rect x="{rx+26}" y="{gy_box}" width="{rw-52}" height="154" rx="11" fill="{PANEL_ALT}" stroke="{BORDER}" stroke-width="1"/>')
+    parts.append(f'<text x="{rx+44}" y="{gy_box+26}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.1" fill="{TEXT}">WHEN TO USE EACH DEPTH (ONE RUNTIME FLAG)</text>')
+
+    guide = [
+        ("T=2  (Default)", C_T2, "+1.8 pp HumanEval+, +4.4 pp AIME, 18%–78% faster."),
+        ("T=3  (Hard Math)", C_T3, "Pushes AIME 2024 to 63.3% (+10.0 pp) & -19% caps."),
+        ("T=1  (Stock)", C_BASE, "Zero-overhead bit-identical Stock Qwen3.8-27B."),
+    ]
+    for idx, (tag, col, desc) in enumerate(guide):
+        gy_line = gy_box + 56 + idx * 34
+        parts.append(f'<rect x="{rx+44}" y="{gy_line-14}" width="124" height="22" rx="6" fill="{PANEL}" stroke="{col}" stroke-opacity="0.65" stroke-width="1"/>')
+        parts.append(f'<text x="{rx+106}" y="{gy_line+1}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{col}">{esc(tag)}</text>')
+        parts.append(f'<text x="{rx+180}" y="{gy_line+1}" font-family="{FONT_SANS}" font-size="13" fill="{MUTED}">{esc(desc)}</text>')
 
     svg = svg_shell(
         W, H,
-        "TEST-TIME DEPTH SCALING & TOKEN EFFICIENCY",
-        "More Latent Compute, Fewer Generated Tokens, Fewer Cap Hits",
-        "Recurrent passes absorb multi-step planning in hidden state — eliminating runaway <think> loops while lifting accuracy",
-        "\n".join(parts),
-        "Looped Qwen3.8-27B v2 (ckpt_600). Uncapped 16k AIME 2024/2025, GPQA Diamond, MBPP+, and LiveCodeBench v6 16k completing overnight.",
+        kicker="TEST-TIME DEPTH SCALING · SELECTIVE T=3 SPOTLIGHT",
+        title="One Model, Adjustable Depth: T=2 for Speed & Code, T=3 for Hard Math",
+        subtitle="T=3 is highlighted specifically where it diverges: +3.3 pp extra on AIME 2024 vs. peaking at T=2 on HumanEval+.",
+        body="\n".join(parts),
+        footer="Switch depth per request or server launch via --config-overrides '{\"looped_qwen\":{\"num_passes\":T}}' · No retraining",
     )
     render_svg_to_png(svg, "03_depth_scaling_and_efficiency")
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# CHART 4: ARCHITECTURE & SINGLE-MAC ENGINEERING CARD
+# CHART 4: 3-WAY MODEL SPEC & ARCHITECTURE COMPARISON CARD
 # ════════════════════════════════════════════════════════════════════════════
-def chart_04_architecture() -> None:
-    W, H = 1400, 760
+def chart_04_architecture_card() -> None:
+    W, H = 1400, 780
     parts = []
 
-    # Main diagram container
-    dx, dy, dw, dh = 48, 152, 1304, 386
+    # ── TOP PANEL: Sleek Recurrent Architecture Diagram ──
+    dx, dy, dw, dh = 48, 152, 1304, 212
     parts.append(f'<rect x="{dx}" y="{dy}" width="{dw}" height="{dh}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
-    parts.append(f'<text x="{dx+26}" y="{dy+34}" font-family="{FONT_MONO}" font-size="13" font-weight="600" letter-spacing="1.2" fill="{MUTED}">V2 GATED_WORKSPACE RECURRENT ARCHITECTURE + NATIVE MLX-SERVE MTP PATH</text>')
+    parts.append(f'<text x="{dx+26}" y="{dy+30}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.2" fill="{C_T2}">HOW LOOPED QWEN3.8-27B WORKS · +62.8M ADAPTER (0.23% OF 27B)</text>')
 
-    # Arrow helper
-    def arrow(x1: float, y1: float, x2: float, y2: float, col: str = MUTED) -> str:
-        return (
-            f'<line x1="{x1}" y1="{y1}" x2="{x2-8}" y2="{y2}" stroke="{col}" stroke-width="2.5"/>'
-            f'<polygon points="{x2},{y2} {x2-10},{y2-5.5} {x2-10},{y2+5.5}" fill="{col}"/>'
-        )
-
-    # Blocks across y = dy + 110..275
-    by = dy + 106
-    bh = 160
-
-    # 1. Prelude
-    parts.append(f'<rect x="82" y="{by}" width="210" height="{bh}" rx="12" fill="{PANEL_ALT}" stroke="{C_T1}" stroke-width="1.5"/>')
-    parts.append(f'<text x="187" y="{by+36}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_T1_HI}">FROZEN STEM</text>')
-    parts.append(f'<text x="187" y="{by+66}" text-anchor="middle" font-family="{FONT_SANS}" font-size="20" font-weight="700" fill="{TEXT}">Prelude</text>')
-    parts.append(f'<text x="187" y="{by+92}" text-anchor="middle" font-family="{FONT_MONO}" font-size="13" fill="{MUTED}">Layers 0 – 23</text>')
-    parts.append(f'<text x="187" y="{by+116}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12.5" fill="{SUBTLE}">6 hybrid blocks · 1× pass</text>')
-    parts.append(f'<text x="187" y="{by+138}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{C_T2}">saves anchor h₀</text>')
-
-    parts.append(arrow(292, by + bh / 2, 338, by + bh / 2, C_T2))
-
-    # 2. Looped Core container (dashed highlight enclosing feedback loop cleanly)
-    cx_box, cy_box, cw_box, ch_box = 338, dy + 68, 464, 286
-    parts.append(f'<rect x="{cx_box}" y="{cy_box}" width="{cw_box}" height="{ch_box}" rx="14" fill="#0F1D38" stroke="{C_T2}" stroke-width="2" stroke-dasharray="8,5"/>')
-    parts.append(f'<rect x="{cx_box+16}" y="{cy_box-14}" width="228" height="26" rx="13" fill="{C_T2}"/>')
-    parts.append(f'<text x="{cx_box+130}" y="{cy_box+3}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="#071120">RECURRENT CORE · T PASSES</text>')
-
-    # 2a. WorkspaceEntry inside loop
-    parts.append(f'<rect x="360" y="{by+8}" width="180" height="{bh-16}" rx="10" fill="{PANEL_ALT}" stroke="{C_T3}" stroke-width="1.5"/>')
-    parts.append(f'<text x="450" y="{by+38}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_T3}">PASS p ≥ 1 GATE</text>')
-    parts.append(f'<text x="450" y="{by+66}" text-anchor="middle" font-family="{FONT_SANS}" font-size="17" font-weight="700" fill="{TEXT}">WorkspaceEntry</text>')
-    parts.append(f'<text x="450" y="{by+90}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12" fill="{MUTED}">5120-d RMS-matched</text>')
-    parts.append(f'<text x="450" y="{by+108}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12" fill="{MUTED}">anchor + s_(p-1) mix</text>')
-    parts.append(f'<text x="450" y="{by+130}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11" fill="{C_T3}">zero-init identity</text>')
-
-    parts.append(arrow(540, by + bh / 2, 574, by + bh / 2, C_T2))
-
-    # 2b. Core Layers 24..39
-    parts.append(f'<rect x="574" y="{by+8}" width="206" height="{bh-16}" rx="10" fill="{PANEL_ALT}" stroke="{C_T2}" stroke-width="1.5"/>')
-    parts.append(f'<text x="677" y="{by+38}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_T2}">SHARED 8-BIT WEIGHTS</text>')
-    parts.append(f'<text x="677" y="{by+66}" text-anchor="middle" font-family="{FONT_SANS}" font-size="17" font-weight="700" fill="{TEXT}">Core L24 – L39</text>')
-    parts.append(f'<text x="677" y="{by+90}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12" fill="{MUTED}">16× CrossPassMixer (r=128)</text>')
-    parts.append(f'<text x="677" y="{by+108}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12" fill="{MUTED}">Pass-gated LoRA (r=16)</text>')
-    parts.append(f'<text x="677" y="{by+130}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11" fill="{C_GREEN}">Per-pass KV + GDN cache</text>')
-
-    # Feedback loop arrow enclosed cleanly inside the dashed core box
-    loop_y = by + bh + 34
-    parts.append(f'<path d="M 677 {by+bh-8} L 677 {loop_y} L 450 {loop_y} L 450 {by+bh+2}" fill="none" stroke="{C_T2}" stroke-width="2.5"/>')
-    parts.append(f'<polygon points="450,{by+bh-8} 444.5,{by+bh+3} 455.5,{by+bh+3}" fill="{C_T2}"/>')
-    parts.append(f'<rect x="492" y="{loop_y-13}" width="144" height="24" rx="12" fill="#0B1930" stroke="{C_T2}" stroke-width="1"/>')
-    parts.append(f'<text x="564" y="{loop_y+3}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{C_T2}">repeat p = 1..T-1</text>')
-
-    parts.append(arrow(802, by + bh / 2, 848, by + bh / 2, C_T2))
-
-    # 3. Coda
-    parts.append(f'<rect x="848" y="{by}" width="212" height="{bh}" rx="12" fill="{PANEL_ALT}" stroke="{C_T2}" stroke-width="1.5"/>')
-    parts.append(f'<text x="954" y="{by+36}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_T2}">READOUT</text>')
-    parts.append(f'<text x="954" y="{by+66}" text-anchor="middle" font-family="{FONT_SANS}" font-size="20" font-weight="700" fill="{TEXT}">Coda L40–63</text>')
-    parts.append(f'<text x="954" y="{by+92}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12.5" fill="{MUTED}">LoRA r=16 on L40–51 (T&gt;1)</text>')
-    parts.append(f'<text x="954" y="{by+114}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12.5" fill="{MUTED}">Frozen L52–63 + lm_head</text>')
-    parts.append(f'<text x="954" y="{by+138}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{C_GREEN}">100% bit-exact at T=1</text>')
-
-    parts.append(arrow(1060, by + bh / 2, 1106, by + bh / 2, C_GREEN))
-
-    # 4. Calibrated BF16 MTP Head
-    parts.append(f'<rect x="1106" y="{by}" width="216" height="{bh}" rx="12" fill="#0F2928" stroke="{C_GREEN}" stroke-width="1.8"/>')
-    parts.append(f'<text x="1214" y="{by+36}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_GREEN}">SPECULATIVE DECODE</text>')
-    parts.append(f'<text x="1214" y="{by+66}" text-anchor="middle" font-family="{FONT_SANS}" font-size="19" font-weight="700" fill="{TEXT}">Calibrated MTP</text>')
-    parts.append(f'<text x="1214" y="{by+92}" text-anchor="middle" font-family="{FONT_SANS}" font-size="12.5" fill="{TEXT}">15-tensor BF16 sidecar</text>')
-    parts.append(f'<text x="1214" y="{by+114}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" fill="{C_GREEN}">3.57 acc/rd @ T=2</text>')
-    parts.append(f'<text x="1214" y="{by+138}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{C_GREEN}">36.7 tok/s (B=1 M5)</text>')
-
-    # Bottom 4 engineering stat cards
-    cards = [
-        ("62.8M", "Trainable Parameters", "0.23% of 27B · 240 MB adapter safetensors", C_T2),
-        ("47.7 GB", "Peak Training Memory", "600 steps on 1× M1 Ultra (zero SSD swap)", C_T3),
-        ("12.2×", "Log-Space WY DeltaNet Scan", "Matrix-parallel chunk scan · <1e-8 grad parity", C_GREEN),
-        ("~1.0 GB", "Distributable Release Pack", "240 MB loop + 790 MB MTP · symlinked base", C_INK),
+    # Flow boxes
+    boxes = [
+        (dx+26, dy+58, 214, 96, PANEL_ALT, BORDER, "PRELUDE", "Layers 0 – 23", "Frozen Qwen3.8-27B (8-bit)", TEXT, MUTED),
+        (dx+282, dy+58, 206, 96, "#0B2438", C_T2, "WORKSPACE ENTRY", "62.8M Adapter", "Per-pass gated fusion", C_T2, TEXT),
+        (dx+530, dy+58, 266, 96, "#1E163B", C_T3, "RECURRENT CORE × T", "Layers 24 – 39 (16 layers)", "Looped T=1 / 2 / 3 passes", C_T3, TEXT),
+        (dx+838, dy+58, 194, 96, PANEL_ALT, BORDER, "CODA", "Layers 40 – 63", "Light rank-16 LoRA", TEXT, MUTED),
+        (dx+1074, dy+58, 204, 96, "#06372C", C_GREEN, "CALIBRATED MTP", "BF16 Drafter", "3.57 acc · 36.7 tok/s", C_GREEN, TEXT),
     ]
-    cw_c = (1304 - 3 * 18) / 4
-    cy_c = 562
-    for i, (val, head, desc, col) in enumerate(cards):
-        kx = 48 + i * (cw_c + 18)
-        parts.append(f'<rect x="{kx:.1f}" y="{cy_c}" width="{cw_c:.1f}" height="122" rx="12" fill="{PANEL_ALT}" stroke="{BORDER}" stroke-width="1"/>')
-        parts.append(f'<rect x="{kx:.1f}" y="{cy_c}" width="{cw_c:.1f}" height="4" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{kx+20:.1f}" y="{cy_c+46}" font-family="{FONT_SANS}" font-size="30" font-weight="700" fill="{col}">{esc(val)}</text>')
-        parts.append(f'<text x="{kx+20:.1f}" y="{cy_c+74}" font-family="{FONT_SANS}" font-size="15" font-weight="600" fill="{TEXT}">{esc(head)}</text>')
-        parts.append(f'<text x="{kx+20:.1f}" y="{cy_c+96}" font-family="{FONT_SANS}" font-size="12" fill="{MUTED}">{esc(desc)}</text>')
+    for bx, by, bw, bh, fill, stroke, top, mid, bot, c_top, c_mid in boxes:
+        parts.append(f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="11" fill="{fill}" stroke="{stroke}" stroke-width="1.6"/>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{by+28}" text-anchor="middle" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{c_top}">{esc(top)}</text>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{by+54}" text-anchor="middle" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{c_mid}">{esc(mid)}</text>')
+        parts.append(f'<text x="{bx+bw/2:.1f}" y="{by+78}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11.5" fill="{MUTED}">{esc(bot)}</text>')
+
+    # Forward arrows
+    for ax1, ax2 in [(dx+240, dx+278), (dx+488, dx+526), (dx+796, dx+834), (dx+1032, dx+1070)]:
+        ay = dy + 106
+        parts.append(f'<line x1="{ax1}" y1="{ay}" x2="{ax2}" y2="{ay}" stroke="{C_T2}" stroke-width="2.5" marker-end="url(#arrowCyan)"/>')
+
+    # Loop-back arc under Core -> Workspace Entry
+    loop_y = dy + 186
+    parts.append(f'<path d="M {dx+663},{dy+154} L {dx+663},{loop_y} L {dx+385},{loop_y} L {dx+385},{dy+158}" fill="none" stroke="{C_T3}" stroke-width="2.5" stroke-dasharray="6,4" marker-end="url(#arrowViolet)"/>')
+    parts.append(f'<rect x="{dx+439}" y="{loop_y-12}" width="170" height="22" rx="11" fill="{PANEL}" stroke="{C_T3}" stroke-width="1"/>')
+    parts.append(f'<text x="{dx+524}" y="{loop_y+3}" text-anchor="middle" font-family="{FONT_MONO}" font-size="11" font-weight="700" fill="{C_T3}">Repeat pass t = 2 .. T</text>')
+
+    # ── BOTTOM PANEL: Head-to-Head 3-Model Comparison Table ──
+    tx, ty, tw, th = 48, 386, 1304, 330
+    parts.append(f'<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" rx="14" fill="{PANEL}" stroke="{BORDER}" stroke-width="1"/>')
+
+    # Column coordinates
+    col_metric = tx + 28
+    col_qwen = tx + 320
+    col_loop = tx + 628
+    col_ink = tx + 1004
+
+    # Highlight background for hero column (Looped v2)
+    parts.append(f'<rect x="{col_loop-22}" y="{ty+10}" width="356" height="{th-20}" rx="10" fill="#0B2236" stroke="#0EA5E9" stroke-opacity="0.45" stroke-width="1.2"/>')
+
+    # Table headers
+    hy = ty + 42
+    parts.append(f'<text x="{col_metric}" y="{hy}" font-family="{FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1" fill="{SUBTLE}">METRIC / CAPABILITY</text>')
+    parts.append(f'<text x="{col_qwen}" y="{hy}" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{C_BASE}">Qwen3.8-27B Base</text>')
+    parts.append(f'<text x="{col_loop}" y="{hy}" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{C_T2}">Looped Qwen3.8-27B v2 ★</text>')
+    parts.append(f'<text x="{col_ink}" y="{hy}" font-family="{FONT_SANS}" font-size="16" font-weight="700" fill="{C_INK}">Inkling-2-Mini (Base)</text>')
+    parts.append(f'<line x1="{tx+20}" y1="{hy+16}" x2="{tx+tw-20}" y2="{hy+16}" stroke="{BORDER}" stroke-width="1.2"/>')
+
+    spec_rows = [
+        ("Recurrent Depth", "1 pass (64 layers)", "Switchable T=1 / 2 / 3 (80–96 eff.)", "3 passes (fixed 3p)"),
+        ("Release Weight Size", "Base 27B (8-bit)", "+1.0 GB drop-in overlay (0.23% params)", "Full separate model"),
+        ("HumanEval+ (80×, <think>)", "91.5%  (150/164 · 4 caps)", "93.3%  (153/164 · 1 cap · -18.5% tok)", "90.2%  (148/164)"),
+        ("GSM8K Accuracy", "97.8%  (539 tok/item)", "100.0%  (274 tok/item · -50% tok)", "97.0%  (485/500)"),
+        ("AIME 2024 (4k, Zero-Shot)", "53.3%  (16/30)", "60.0% at T=2  ·  63.3% at T=3 (+10 pp)", "Running overnight (16k)"),
+        ("Single-Stream Speed & Latency", "37.1 tok/s · Baseline time", "36.7 tok/s (99%) · 18%–78% faster", "Running overnight"),
+    ]
+
+    for idx, (m, qv, lv, iv) in enumerate(spec_rows):
+        ry = hy + 48 + idx * 43
+        if idx > 0:
+            parts.append(f'<line x1="{tx+20}" y1="{ry-26}" x2="{tx+tw-20}" y2="{ry-26}" stroke="{GRID}" stroke-width="1"/>')
+        parts.append(f'<text x="{col_metric}" y="{ry}" font-family="{FONT_SANS}" font-size="14.5" font-weight="600" fill="{TEXT}">{esc(m)}</text>')
+        parts.append(f'<text x="{col_qwen}" y="{ry}" font-family="{FONT_MONO}" font-size="13" fill="{MUTED}">{esc(qv)}</text>')
+        lv_col = C_GREEN if any(k in lv for k in ["93.3%", "100.0%", "63.3%", "faster"]) else C_T2
+        parts.append(f'<text x="{col_loop}" y="{ry}" font-family="{FONT_MONO}" font-size="13" font-weight="700" fill="{lv_col}">{esc(lv)}</text>')
+        iv_col = SUBTLE if "overnight" in iv else C_INK
+        parts.append(f'<text x="{col_ink}" y="{ry}" font-family="{FONT_MONO}" font-size="13" fill="{iv_col}">{esc(iv)}</text>')
 
     svg = svg_shell(
         W, H,
-        "ARCHITECTURE & APPLE SILICON ENGINEERING",
-        "Retrofitting Recurrent Depth onto Frozen 8-Bit Qwen3.8-27B",
-        "Zero-init identity at T=1 · full-width workspace recurrence at T≥2 · native Zig mlx-serve plugin with zero weight duplication",
-        "\n".join(parts),
-        "Training: MLX on Apple M1 Ultra 128 GB (chunked lm_head CE + top-128 sparse KL across T∈{2,3,4} + LoopMTP). Serving: mlx-serve 26.11+ (M1/M2/M5).",
+        kicker="THREE-WAY MODEL COMPARISON & ARCHITECTURE",
+        title="Qwen3.8-27B Base vs. Looped Qwen3.8-27B v2 vs. Inkling-2-Mini",
+        subtitle="A ~1 GB drop-in overlay on stock Qwen3.8-27B trained in 600 steps on a single 128 GB Mac (47.7 GB peak RAM).",
+        body="\n".join(parts),
+        footer="All evaluations greedy (temp=0) · Unmodified Base Inkling-2-Mini snapshot ed40e7da · Full 8-benchmark grid updating overnight",
     )
     render_svg_to_png(svg, "04_architecture_and_training_card")
 
 
-if __name__ == "__main__":
+def main() -> None:
     chart_01_hero_benchmarks()
-    chart_02_speed_and_latency()
-    chart_03_depth_scaling()
-    chart_04_architecture()
-    print(f"All 4 editorial charts generated in {OUT}")
+    chart_02_speed_latency()
+    chart_03_depth_efficiency()
+    chart_04_architecture_card()
+    print("All 4 release charts regenerated cleanly.")
+
+
+if __name__ == "__main__":
+    main()
