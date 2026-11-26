@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "vllm_looped_qwen38"))
 
 import pyarrow.parquet as pq
 from scripts.eval_public_coding import (
@@ -273,7 +274,7 @@ def run_worker_depth(
 
     load_general_plugins()
     archs = ModelRegistry.get_supported_archs()
-    assert "LoopedQwen3_5ForCausalLM" in archs, f"Plugin missing: {archs[:10]}"
+    assert "LoopedQwen3_5ForCausalLM" in archs, f"Plugin missing: {list(archs)[:10]}"
 
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
     if vram_gb >= 110.0:

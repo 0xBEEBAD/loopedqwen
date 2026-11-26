@@ -78,10 +78,10 @@ def boot_and_launch_worker(
     ssh_pub: str,
 ) -> Tuple[str, str, int]:
     candidates = [
-        ("NVIDIA H200", "COMMUNITY"),
+        ("NVIDIA H200", "SECURE"),
         ("NVIDIA H100 80GB HBM3", "COMMUNITY"),
-        ("NVIDIA H200", "ALL"),
-        ("NVIDIA H100 80GB HBM3", "ALL"),
+        ("NVIDIA H100 80GB HBM3", "SECURE"),
+        ("NVIDIA H200", "COMMUNITY"),
     ]
     pod_id = ""
     host = ""
@@ -152,9 +152,11 @@ uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow 
 REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
 rm -rf /workspace/loopedqwen
 git clone --branch feat/v3-bugopt --single-branch "$REPO_URL" /workspace/loopedqwen
-uv pip install --python /opt/vllm/bin/python --no-deps -e /workspace/loopedqwen/vllm_looped_qwen38
+uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
 
-/opt/vllm/bin/python -c 'import vllm; from vllm.plugins import load_general_plugins; load_general_plugins(); from vllm import ModelRegistry; assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs(); print("VLLM_READY", vllm.__version__)'
+cd /workspace/loopedqwen
+export PYTHONPATH="/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${PYTHONPATH:-}"
+/opt/vllm/bin/python -c 'import scripts.vllm_eval_grid, vllm; from vllm.plugins import load_general_plugins; load_general_plugins(); from vllm import ModelRegistry; assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs(); print("VLLM_READY", vllm.__version__)'
 mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs/v3_bugopt/eval_ckpt
 """
     if ssh_run(host, port, prep_cmd, timeout_s=300) != 0:
@@ -181,6 +183,7 @@ if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; 
 export HF_HUB_ENABLE_HF_TRANSFER=1
 export HF_XET_HIGH_PERFORMANCE=1
 export HF_HOME=/workspace/.cache/huggingface
+export PYTHONPATH="/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${{PYTHONPATH:-}}"
 if [ -r /proc/1/environ ]; then
   eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN|RUNPOD_API_KEY|RUNPOD_POD_ID)=' | sed 's/^/export /')" || true
 fi
