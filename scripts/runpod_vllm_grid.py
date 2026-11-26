@@ -88,14 +88,14 @@ def main() -> None:
 
             print(f"[vllm-grid] Probing CUDA & vLLM plugin on {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
             try:
-                cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=360)
+                cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=480)
                 ok = False
                 for _ in range(15):
                     if ssh_run(
                         cand_host,
                         cand_port,
                         "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
-                        "python3 -c 'import torch, vllm; from vllm import ModelRegistry; assert torch.cuda.is_available(); assert \"LoopedQwen3_5ForCausalLM\" in ModelRegistry.get_supported_archs(); print(\"VLLM_PLUGIN_OK\", vllm.__version__)'",
+                        "python3 -c 'import torch, vllm; from vllm.plugins import load_general_plugins; load_general_plugins(); from vllm import ModelRegistry; assert torch.cuda.is_available(); assert \"LoopedQwen3_5ForCausalLM\" in ModelRegistry.get_supported_archs(); print(\"VLLM_PLUGIN_OK\", vllm.__version__)'",
                         timeout_s=60,
                     ) == 0:
                         ok = True

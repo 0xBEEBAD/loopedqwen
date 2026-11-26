@@ -260,7 +260,9 @@ def run_worker_depth(model_id: str, ckpt: str, T: int, out_dir: Path, cache_dir:
     """Executed inside an isolated subprocess with VLLM_LOOPED_NUM_PASSES=T."""
     from transformers import AutoTokenizer
     from vllm import LLM, ModelRegistry, SamplingParams
+    from vllm.plugins import load_general_plugins
 
+    load_general_plugins()
     archs = ModelRegistry.get_supported_archs()
     assert "LoopedQwen3_5ForCausalLM" in archs, f"Plugin missing: {archs[:10]}"
 
