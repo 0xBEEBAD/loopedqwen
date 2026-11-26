@@ -116,7 +116,7 @@ def _post_chat_completions(
     *,
     thinking: bool = True,
     effort: Optional[str] = None,
-    timeout_s: float = 3600.0,
+    timeout_s: float = 14400.0,
 ) -> tuple[str, str, int]:
     payload: dict[str, Any] = {
         "model": model,
@@ -158,7 +158,7 @@ def _post_completions(
     model: str,
     prompt: str | list[int],
     max_tokens: int,
-    timeout_s: float = 3600.0,
+    timeout_s: float = 14400.0,
 ) -> tuple[str, str, int]:
     payload = {
         "model": model,
