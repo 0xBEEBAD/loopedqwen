@@ -256,8 +256,17 @@ def grade_item_for(suite_name: str, item: dict, text: str, thinking: bool) -> bo
     raise ValueError(suite_name)
 
 
-def run_worker_depth(model_id: str, ckpt: str, T: int, out_dir: Path, cache_dir: Path, smoke_only: bool = False) -> None:
+def run_worker_depth(
+    model_id: str,
+    ckpt: str,
+    T: int,
+    out_dir: Path,
+    cache_dir: Path,
+    hf_repo: str = "",
+    smoke_only: bool = False,
+) -> None:
     """Executed inside an isolated subprocess with VLLM_LOOPED_NUM_PASSES=T."""
+    import torch
     from transformers import AutoTokenizer
     from vllm import LLM, ModelRegistry, SamplingParams
     from vllm.plugins import load_general_plugins
@@ -266,26 +275,51 @@ def run_worker_depth(model_id: str, ckpt: str, T: int, out_dir: Path, cache_dir:
     archs = ModelRegistry.get_supported_archs()
     assert "LoopedQwen3_5ForCausalLM" in archs, f"Plugin missing: {archs[:10]}"
 
+    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    if vram_gb >= 110.0:
+        max_num_seqs = 96
+        max_model_len = 26624
+        gpu_mem_util = 0.92
+    else:
+        max_num_seqs = 32
+        max_model_len = 25600
+        gpu_mem_util = 0.93
+    print(
+        f"[vLLM T={T}] GPU VRAM={vram_gb:.1f} GB -> max_num_seqs={max_num_seqs}, "
+        f"max_model_len={max_model_len}, gdn_prefill_backend=triton",
+        flush=True,
+    )
+
     tok = AutoTokenizer.from_pretrained(model_id)
     llm = LLM(
         model=model_id,
         hf_overrides={"architectures": ["LoopedQwen3_5ForCausalLM"]},
         dtype="bfloat16",
-        max_model_len=26624,
-        gpu_memory_utilization=0.92,
-        max_num_seqs=96,
+        max_model_len=max_model_len,
+        gpu_memory_utilization=gpu_mem_util,
+        max_num_seqs=max_num_seqs,
         enable_prefix_caching=True,
+        additional_config={"gdn_prefill_backend": "triton"},
     )
 
+    # Always run an immediate 8-prompt smoke check right after model load (~2s)
+    p_smoke = tok.apply_chat_template(
+        [{"role": "user", "content": "Write `def add(a, b): return a + b` in a python block."}],
+        tokenize=False, add_generation_prompt=True, enable_thinking=False,
+    )
+    outs_s = llm.generate([p_smoke] * 8, SamplingParams(temperature=0.0, max_tokens=64))
+    toks_s = sum(len(o.outputs[0].token_ids) for o in outs_s)
+    assert toks_s >= 16 and "def add" in outs_s[0].outputs[0].text, (
+        f"Smoke output sanity check failed at T={T}: {outs_s[0].outputs[0].text!r}"
+    )
+    print(f"[smoke T={T}] Generated {toks_s} tokens cleanly: {outs_s[0].outputs[0].text[:80]!r}", flush=True)
     if smoke_only:
-        p = tok.apply_chat_template(
-            [{"role": "user", "content": "Write `def add(a, b): return a + b` in a python block."}],
-            tokenize=False, add_generation_prompt=True, enable_thinking=False,
-        )
-        outs = llm.generate([p] * 8, SamplingParams(temperature=0.0, max_tokens=64))
-        toks = sum(len(o.outputs[0].token_ids) for o in outs)
-        print(f"[smoke T={T}] Generated {toks} tokens cleanly: {outs[0].outputs[0].text[:80]!r}", flush=True)
         return
+
+    api = None
+    if hf_repo and os.environ.get("HF_TOKEN"):
+        from huggingface_hub import HfApi
+        api = HfApi()
 
     suites = load_all_suites(cache_dir)
     for sname, cfg in suites.items():
@@ -373,9 +407,18 @@ def run_worker_depth(model_id: str, ckpt: str, T: int, out_dir: Path, cache_dir:
             f"caps={n_caps} | mean_tok={summary['mean_tokens']} | {tps:.1f} tok/s ({dt:.1f}s)",
             flush=True,
         )
+        if api is not None:
+            try:
+                api.upload_file(
+                    path_or_fileobj=str(out_f),
+                    path_in_repo=f"v3_runs/vllm_eval_stage1a_600/{out_f.name}",
+                    repo_id=hf_repo,
+                )
+            except Exception as exc:
+                print(f"[hf-upload warn] {out_f.name}: {exc}", flush=True)
 
 
-def aggregate_scoreboard(out_dir: Path) -> dict:
+def aggregate_scoreboard(out_dir: Path, out_name: str = "scoreboard.json") -> dict:
     board: Dict[str, Dict[int, dict]] = {}
     items_by_suite: Dict[str, Dict[int, Dict[int, dict]]] = {}
     for p in sorted(out_dir.glob("*_T*.jsonl")):
@@ -393,14 +436,15 @@ def aggregate_scoreboard(out_dir: Path) -> dict:
     paired = {}
     for s, tmap in board.items():
         paired[s] = {"depths": tmap}
-        if 1 in items_by_suite.get(s, {}) and 2 in items_by_suite.get(s, {}):
-            i1 = items_by_suite[s][1]
-            i2 = items_by_suite[s][2]
-            common = sorted(set(i1) & set(i2))
-            wins = sum(1 for k in common if (not i1[k]["passed"] and i2[k]["passed"]))
-            losses = sum(1 for k in common if (i1[k]["passed"] and not i2[k]["passed"]))
-            paired[s]["T2_vs_T1"] = {"wins": wins, "losses": losses, "net": wins - losses}
-    out_json = out_dir / "scoreboard.json"
+        for t_cmp in (2, 3):
+            if 1 in items_by_suite.get(s, {}) and t_cmp in items_by_suite.get(s, {}):
+                i1 = items_by_suite[s][1]
+                it = items_by_suite[s][t_cmp]
+                common = sorted(set(i1) & set(it))
+                wins = sum(1 for k in common if (not i1[k]["passed"] and it[k]["passed"]))
+                losses = sum(1 for k in common if (i1[k]["passed"] and not it[k]["passed"]))
+                paired[s][f"T{t_cmp}_vs_T1"] = {"wins": wins, "losses": losses, "net": wins - losses}
+    out_json = out_dir / out_name
     out_json.write_text(json.dumps(paired, indent=2) + "\n")
     return paired
 
@@ -409,9 +453,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker-T", type=int, default=0, help="Internal single-depth worker mode")
     ap.add_argument("--smoke-only", action="store_true")
+    ap.add_argument("--skip-standalone-smoke", action="store_true")
     ap.add_argument("--model", default="Qwen/Qwen3.8-27B")
     ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--passes", default="1,2,3")
+    ap.add_argument("--passes", default="2,3,1")
     ap.add_argument("--out-dir", default="runs/v3_bugopt/vllm_eval_stage1a_600")
     ap.add_argument("--cache-dir", default="/workspace/eval_cache")
     ap.add_argument("--hf-repo", default="sliderforthewin/loopedqwen-v3-staging")
@@ -423,37 +468,48 @@ def main() -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     if args.worker_T > 0:
-        run_worker_depth(args.model, args.ckpt, args.worker_T, out_dir, cache_dir, smoke_only=args.smoke_only)
+        run_worker_depth(
+            args.model,
+            args.ckpt,
+            args.worker_T,
+            out_dir,
+            cache_dir,
+            hf_repo=args.hf_repo,
+            smoke_only=args.smoke_only,
+        )
         return
 
-    # 1. Mandatory smoke gate on T=2 (verifies plugin, 682 adapter tensors, per-pass hybrid cache & CUDA Graphs)
-    env_s = dict(os.environ, VLLM_LOOPED_CKPT=str(args.ckpt), VLLM_LOOPED_NUM_PASSES="2", VLLM_WORKER_MULTIPROC_METHOD="spawn")
-    rc = subprocess.call(
-        [sys.executable, "-u", __file__, "--worker-T", "2", "--smoke-only", "--model", args.model, "--ckpt", args.ckpt, "--out-dir", str(out_dir), "--cache-dir", str(cache_dir)],
-        env=env_s,
-    )
-    if rc != 0:
-        raise RuntimeError(f"vLLM smoke gate failed at T=2 (rc={rc})")
+    pass_list = [int(p.strip()) for p in args.passes.split(",") if p.strip()]
+    # Only run a separate standalone T=2 smoke load if T=2 is NOT the very first pass
+    # (when T=2 runs first, run_worker_depth executes the 8-prompt smoke gate immediately!)
+    if not args.skip_standalone_smoke and (not pass_list or pass_list[0] != 2):
+        env_s = dict(os.environ, VLLM_LOOPED_CKPT=str(args.ckpt), VLLM_LOOPED_NUM_PASSES="2", VLLM_WORKER_MULTIPROC_METHOD="spawn")
+        rc = subprocess.call(
+            [sys.executable, "-u", __file__, "--worker-T", "2", "--smoke-only", "--model", args.model, "--ckpt", args.ckpt, "--out-dir", str(out_dir), "--cache-dir", str(cache_dir), "--hf-repo", args.hf_repo],
+            env=env_s,
+        )
+        if rc != 0:
+            raise RuntimeError(f"vLLM smoke gate failed at T=2 (rc={rc})")
 
-    # 2. Full representative grid per depth T
-    for p_str in args.passes.split(","):
-        T = int(p_str.strip())
+    # Full representative grid per depth T
+    tag = "_".join(str(x) for x in pass_list)
+    for T in pass_list:
         env = dict(os.environ, VLLM_LOOPED_CKPT=str(args.ckpt), VLLM_LOOPED_NUM_PASSES=str(T), VLLM_WORKER_MULTIPROC_METHOD="spawn")
         rc = subprocess.call(
-            [sys.executable, "-u", __file__, "--worker-T", str(T), "--model", args.model, "--ckpt", args.ckpt, "--out-dir", str(out_dir), "--cache-dir", str(cache_dir)],
+            [sys.executable, "-u", __file__, "--worker-T", str(T), "--model", args.model, "--ckpt", args.ckpt, "--out-dir", str(out_dir), "--cache-dir", str(cache_dir), "--hf-repo", args.hf_repo],
             env=env,
         )
         if rc != 0:
             raise RuntimeError(f"vLLM grid worker failed at T={T} (rc={rc})")
-        aggregate_scoreboard(out_dir)
+        aggregate_scoreboard(out_dir, out_name=f"scoreboard_T{tag}.json")
         if args.hf_repo and os.environ.get("HF_TOKEN"):
             from huggingface_hub import HfApi
             api = HfApi()
-            for f in out_dir.glob("*"):
+            for f in out_dir.glob("*_T*.jsonl"):
                 if f.is_file():
                     api.upload_file(path_or_fileobj=str(f), path_in_repo=f"v3_runs/vllm_eval_stage1a_600/{f.name}", repo_id=args.hf_repo)
 
-    board = aggregate_scoreboard(out_dir)
+    board = aggregate_scoreboard(out_dir, out_name=f"scoreboard_T{tag}.json")
     print("\n================ FINAL vLLM REPRESENTATIVE SCOREBOARD ================", flush=True)
     print(json.dumps(board, indent=2), flush=True)
 

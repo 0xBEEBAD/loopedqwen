@@ -152,8 +152,9 @@ class SlicedLoRALinear(nn.Module):
         super().__init__()
         self.base = base
         self.fp32_eval = fp32_eval
+        self.requires_unquantized_input = True
+        self.quant_method = getattr(base, "quant_method", None)
         self._ranges: List[Tuple[int, int]] = []
-        self._full_single = False
 
         for idx, (start, end, a_t, b_eff_t) in enumerate(slices):
             self._ranges.append((int(start), int(end)))
@@ -161,12 +162,6 @@ class SlicedLoRALinear(nn.Module):
             self.register_buffer(f"b_t_{idx}", b_eff_t.contiguous())
 
         self._n_slices = len(self._ranges)
-
-    def __getattr__(self, name: str):
-        try:
-            return super().__getattr__(name)
-        except AttributeError:
-            return getattr(self.base, name)
 
     def forward(self, x: torch.Tensor):
         res = self.base(x)
