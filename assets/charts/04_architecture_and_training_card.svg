@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="760" viewBox="0 0 1400 760">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A0F1E"/>
+      <stop offset="55%" stop-color="#0E1529"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="18%" cy="0%" r="55%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rightGlow" cx="88%" cy="15%" r="48%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="t2Grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="t2Vert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="t3Grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="t3Vert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1400" height="760" fill="url(#bgGrad)"/>
+  <rect width="1400" height="760" fill="url(#topGlow)"/>
+  <rect width="1400" height="760" fill="url(#rightGlow)"/>
+
+  <!-- Header -->
+  <rect x="48" y="34" width="10" height="10" rx="2.5" fill="#38BDF8"/>
+  <text x="68" y="43" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.6" fill="#38BDF8">ARCHITECTURE &amp; APPLE SILICON ENGINEERING</text>
+  <text x="48" y="84" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="31" font-weight="700" fill="#F8FAFC" letter-spacing="-0.4">Retrofitting Recurrent Depth onto Frozen 8-Bit Qwen3.8-27B</text>
+  <text x="48" y="112" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Zero-init identity at T=1 · full-width workspace recurrence at T≥2 · native Zig mlx-serve plugin with zero weight duplication</text>
+  <line x1="48" y1="130" x2="1352" y2="130" stroke="#243052" stroke-width="1"/>
+
+  <rect x="48" y="152" width="1304" height="386" rx="14" fill="#12192E" stroke="#243052" stroke-width="1"/>
+<text x="74" y="186" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.2" fill="#94A3B8">V2 GATED_WORKSPACE RECURRENT ARCHITECTURE + NATIVE MLX-SERVE MTP PATH</text>
+<rect x="82" y="258" width="210" height="160" rx="12" fill="#161F38" stroke="#64748B" stroke-width="1.5"/>
+<text x="187" y="294" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#94A3B8">FROZEN STEM</text>
+<text x="187" y="324" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">Prelude</text>
+<text x="187" y="350" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">Layers 0 – 23</text>
+<text x="187" y="374" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#64748B">6 hybrid blocks · 1× pass</text>
+<text x="187" y="396" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#38BDF8">saves anchor h₀</text>
+<line x1="292" y1="338.0" x2="330" y2="338.0" stroke="#38BDF8" stroke-width="2.5"/><polygon points="338,338.0 328,332.5 328,343.5" fill="#38BDF8"/>
+<rect x="338" y="220" width="464" height="286" rx="14" fill="#0F1D38" stroke="#38BDF8" stroke-width="2" stroke-dasharray="8,5"/>
+<rect x="354" y="206" width="228" height="26" rx="13" fill="#38BDF8"/>
+<text x="468" y="223" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#071120">RECURRENT CORE · T PASSES</text>
+<rect x="360" y="266" width="180" height="144" rx="10" fill="#161F38" stroke="#A78BFA" stroke-width="1.5"/>
+<text x="450" y="296" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="700" fill="#A78BFA">PASS p ≥ 1 GATE</text>
+<text x="450" y="324" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">WorkspaceEntry</text>
+<text x="450" y="348" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">5120-d RMS-matched</text>
+<text x="450" y="366" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">anchor + s_(p-1) mix</text>
+<text x="450" y="388" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" fill="#A78BFA">zero-init identity</text>
+<line x1="540" y1="338.0" x2="566" y2="338.0" stroke="#38BDF8" stroke-width="2.5"/><polygon points="574,338.0 564,332.5 564,343.5" fill="#38BDF8"/>
+<rect x="574" y="266" width="206" height="144" rx="10" fill="#161F38" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="677" y="296" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="700" fill="#38BDF8">SHARED 8-BIT WEIGHTS</text>
+<text x="677" y="324" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Core L24 – L39</text>
+<text x="677" y="348" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">16× CrossPassMixer (r=128)</text>
+<text x="677" y="366" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">Pass-gated LoRA (r=16)</text>
+<text x="677" y="388" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" fill="#34D399">Per-pass KV + GDN cache</text>
+<path d="M 677 410 L 677 452 L 450 452 L 450 420" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+<polygon points="450,410 444.5,421 455.5,421" fill="#38BDF8"/>
+<rect x="492" y="439" width="144" height="24" rx="12" fill="#0B1930" stroke="#38BDF8" stroke-width="1"/>
+<text x="564" y="455" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="700" fill="#38BDF8">repeat p = 1..T-1</text>
+<line x1="802" y1="338.0" x2="840" y2="338.0" stroke="#38BDF8" stroke-width="2.5"/><polygon points="848,338.0 838,332.5 838,343.5" fill="#38BDF8"/>
+<rect x="848" y="258" width="212" height="160" rx="12" fill="#161F38" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="954" y="294" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">READOUT</text>
+<text x="954" y="324" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">Coda L40–63</text>
+<text x="954" y="350" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#94A3B8">LoRA r=16 on L40–51 (T&gt;1)</text>
+<text x="954" y="372" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#94A3B8">Frozen L52–63 + lm_head</text>
+<text x="954" y="396" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#34D399">100% bit-exact at T=1</text>
+<line x1="1060" y1="338.0" x2="1098" y2="338.0" stroke="#34D399" stroke-width="2.5"/><polygon points="1106,338.0 1096,332.5 1096,343.5" fill="#34D399"/>
+<rect x="1106" y="258" width="216" height="160" rx="12" fill="#0F2928" stroke="#34D399" stroke-width="1.8"/>
+<text x="1214" y="294" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">SPECULATIVE DECODE</text>
+<text x="1214" y="324" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" fill="#F8FAFC">Calibrated MTP</text>
+<text x="1214" y="350" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#F8FAFC">15-tensor BF16 sidecar</text>
+<text x="1214" y="372" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#34D399">3.57 acc/rd @ T=2</text>
+<text x="1214" y="396" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">36.7 tok/s (B=1 M5)</text>
+<rect x="48.0" y="562" width="312.5" height="122" rx="12" fill="#161F38" stroke="#243052" stroke-width="1"/>
+<rect x="48.0" y="562" width="312.5" height="4" rx="2" fill="#38BDF8"/>
+<text x="68.0" y="608" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="30" font-weight="700" fill="#38BDF8">62.8M</text>
+<text x="68.0" y="636" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="600" fill="#F8FAFC">Trainable Parameters</text>
+<text x="68.0" y="658" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">0.23% of 27B · 240 MB adapter safetensors</text>
+<rect x="378.5" y="562" width="312.5" height="122" rx="12" fill="#161F38" stroke="#243052" stroke-width="1"/>
+<rect x="378.5" y="562" width="312.5" height="4" rx="2" fill="#A78BFA"/>
+<text x="398.5" y="608" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="30" font-weight="700" fill="#A78BFA">47.7 GB</text>
+<text x="398.5" y="636" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="600" fill="#F8FAFC">Peak Training Memory</text>
+<text x="398.5" y="658" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">600 steps on 1× M1 Ultra (zero SSD swap)</text>
+<rect x="709.0" y="562" width="312.5" height="122" rx="12" fill="#161F38" stroke="#243052" stroke-width="1"/>
+<rect x="709.0" y="562" width="312.5" height="4" rx="2" fill="#34D399"/>
+<text x="729.0" y="608" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="30" font-weight="700" fill="#34D399">12.2×</text>
+<text x="729.0" y="636" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="600" fill="#F8FAFC">Log-Space WY DeltaNet Scan</text>
+<text x="729.0" y="658" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">Matrix-parallel chunk scan · &lt;1e-8 grad parity</text>
+<rect x="1039.5" y="562" width="312.5" height="122" rx="12" fill="#161F38" stroke="#243052" stroke-width="1"/>
+<rect x="1039.5" y="562" width="312.5" height="4" rx="2" fill="#F59E0B"/>
+<text x="1059.5" y="608" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="30" font-weight="700" fill="#F59E0B">~1.0 GB</text>
+<text x="1059.5" y="636" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="600" fill="#F8FAFC">Distributable Release Pack</text>
+<text x="1059.5" y="658" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#94A3B8">240 MB loop + 790 MB MTP · symlinked base</text>
+
+  <!-- Footer -->
+  <line x1="48" y1="714" x2="1352" y2="714" stroke="#243052" stroke-width="1"/>
+  <text x="48" y="738" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">Training: MLX on Apple M1 Ultra 128 GB (chunked lm_head CE + top-128 sparse KL across T∈{2,3,4} + LoopMTP). Serving: mlx-serve 26.11+ (M1/M2/M5).</text>
+  <text x="1352" y="738" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">github.com/jasontitus/loopedqwen</text>
+</svg>

@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="780" viewBox="0 0 1400 780">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A0F1E"/>
+      <stop offset="55%" stop-color="#0E1529"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="18%" cy="0%" r="55%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rightGlow" cx="88%" cy="15%" r="48%">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="t2Grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="t2Vert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="t3Grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="t3Vert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1400" height="780" fill="url(#bgGrad)"/>
+  <rect width="1400" height="780" fill="url(#topGlow)"/>
+  <rect width="1400" height="780" fill="url(#rightGlow)"/>
+
+  <!-- Header -->
+  <rect x="48" y="34" width="10" height="10" rx="2.5" fill="#38BDF8"/>
+  <text x="68" y="43" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.6" fill="#38BDF8">TEST-TIME DEPTH SCALING &amp; TOKEN EFFICIENCY</text>
+  <text x="48" y="84" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="31" font-weight="700" fill="#F8FAFC" letter-spacing="-0.4">More Latent Compute, Fewer Generated Tokens, Fewer Cap Hits</text>
+  <text x="48" y="112" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Recurrent passes absorb multi-step planning in hidden state — eliminating runaway &lt;think&gt; loops while lifting accuracy</text>
+  <line x1="48" y1="130" x2="1352" y2="130" stroke="#243052" stroke-width="1"/>
+
+  <rect x="48" y="154" width="636" height="540" rx="14" fill="#12192E" stroke="#243052" stroke-width="1"/>
+<rect x="716" y="154" width="636" height="540" rx="14" fill="#12192E" stroke="#243052" stroke-width="1"/>
+<text x="74" y="190" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" fill="#F8FAFC">Zero-Shot OOD Test-Time Loop Scaling (AIME)</text>
+<text x="74" y="212" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#94A3B8">No AIME data in training · 4k token cap, medium thinking, greedy pass@1</text>
+<circle cx="82" cy="236" r="5" fill="#38BDF8"/>
+<text x="94" y="240" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#F8FAFC">AIME 2024 (n=30)</text>
+<circle cx="238" cy="236" r="5" fill="#A78BFA"/>
+<text x="250" y="240" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#94A3B8">AIME 2022–2024 Combined (n=90)</text>
+<line x1="112" y1="566.0" x2="644" y2="566.0" stroke="#1E2947" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="102" y="570.0" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">45%</text>
+<line x1="112" y1="500.8" x2="644" y2="500.8" stroke="#1E2947" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="102" y="504.8" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">50%</text>
+<line x1="112" y1="435.6" x2="644" y2="435.6" stroke="#1E2947" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="102" y="439.6" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">55%</text>
+<line x1="112" y1="370.3" x2="644" y2="370.3" stroke="#1E2947" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="102" y="374.3" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">60%</text>
+<line x1="112" y1="305.1" x2="644" y2="305.1" stroke="#1E2947" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="102" y="309.1" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">65%</text>
+<polygon points="175.8,457.7 378.0,370.3 580.2,327.3 580.2,566.0 175.8,566.0" fill="#38BDF8" opacity="0.10"/>
+<polyline points="175.8,486.4 378.0,427.7 580.2,427.7" fill="none" stroke="#A78BFA" stroke-width="3" stroke-dasharray="7,5"/>
+<polyline points="175.8,457.7 378.0,370.3 580.2,327.3" fill="none" stroke="#38BDF8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="175.8" cy="486.4" r="6" fill="#A78BFA" stroke="#12192E" stroke-width="2"/>
+<text x="175.8" y="508.4" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#A78BFA">51.1%</text>
+<circle cx="175.8" cy="457.7" r="8" fill="#38BDF8" stroke="#12192E" stroke-width="2.5"/>
+<text x="175.8" y="442.7" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" fill="#38BDF8">53.3%</text>
+<text x="175.8" y="594" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="600" fill="#F8FAFC">T = 1 (Stock)</text>
+<text x="175.8" y="613" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">caps: 10/30 · 31/90</text>
+<circle cx="378.0" cy="427.7" r="6" fill="#A78BFA" stroke="#12192E" stroke-width="2"/>
+<text x="378.0" y="449.7" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#A78BFA">55.6%</text>
+<circle cx="378.0" cy="370.3" r="8" fill="#38BDF8" stroke="#12192E" stroke-width="2.5"/>
+<text x="378.0" y="355.3" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" fill="#38BDF8">60.0% (+6.7)</text>
+<text x="378.0" y="594" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="600" fill="#F8FAFC">T = 2 (Looped)</text>
+<text x="378.0" y="613" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">caps: 10/30 · 32/90</text>
+<circle cx="580.2" cy="427.7" r="6" fill="#A78BFA" stroke="#12192E" stroke-width="2"/>
+<text x="580.2" y="449.7" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12.5" fill="#A78BFA">55.6%</text>
+<circle cx="580.2" cy="327.3" r="8" fill="#38BDF8" stroke="#12192E" stroke-width="2.5"/>
+<text x="580.2" y="312.3" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="13.5" font-weight="700" fill="#38BDF8">63.3% (+10.0)</text>
+<text x="580.2" y="594" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="600" fill="#F8FAFC">T = 3 (Looped)</text>
+<text x="580.2" y="613" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">caps: 7/30 · 25/90</text>
+<rect x="72" y="640" width="588" height="36" rx="8" fill="#0F2928" stroke="#1E5248" stroke-width="1"/>
+<text x="366.0" y="663" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#34D399">T=3 cuts AIME cap hits by 19% (31 → 25) and gains +10.0 pp on AIME 2024</text>
+<text x="742" y="190" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" fill="#F8FAFC">Latent Reasoning Replaces Verbose &lt;think&gt; Tokens</text>
+<text x="742" y="212" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#94A3B8">Mean generated tokens and cap hits drop sharply as reasoning moves into recurrent passes</text>
+<text x="742" y="261" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Coding Test (Think, n=100)</text>
+<text x="1326" y="261" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#F59E0B">14 → 0 caps</text>
+<rect x="742" y="270" width="420" height="13" rx="3" fill="#64748B"/>
+<text x="1170" y="281" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">1,304 tok</text>
+<rect x="742" y="287" width="91.8" height="13" rx="3" fill="url(#t2Grad)"/>
+<text x="841.8" y="298" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">285 tok (-78.2%)</text>
+<text x="742" y="337" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">GSM8K Visible CoT (n=45)</text>
+<text x="1326" y="337" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#F59E0B">0 → 0 caps</text>
+<rect x="742" y="346" width="420" height="13" rx="3" fill="#64748B"/>
+<text x="1170" y="357" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">398 tok</text>
+<rect x="742" y="363" width="212.1" height="13" rx="3" fill="url(#t2Grad)"/>
+<text x="962.1" y="374" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">201 tok (-49.5%)</text>
+<text x="742" y="413" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">HumanEval+ (n=164)</text>
+<text x="1326" y="413" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#F59E0B">4 → 1 caps</text>
+<rect x="742" y="422" width="420" height="13" rx="3" fill="#64748B"/>
+<text x="1170" y="433" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">725 tok</text>
+<rect x="742" y="439" width="341.8" height="13" rx="3" fill="url(#t2Grad)"/>
+<text x="1091.8" y="450" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">590 tok (-18.5%)</text>
+<text x="742" y="489" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Coding Test (Direct, n=100)</text>
+<text x="1326" y="489" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#F59E0B">0 → 0 caps</text>
+<rect x="742" y="498" width="420" height="13" rx="3" fill="#64748B"/>
+<text x="1170" y="509" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">218 tok</text>
+<rect x="742" y="515" width="395.0" height="13" rx="3" fill="url(#t2Grad)"/>
+<text x="1145.0" y="526" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">205 tok (-5.7%)</text>
+<text x="742" y="565" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">AIME 2022–24 (n=90, T=3)</text>
+<text x="1326" y="565" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#F59E0B">31 → 25 caps</text>
+<rect x="742" y="574" width="420" height="13" rx="3" fill="#64748B"/>
+<text x="1170" y="585" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">3,377 tok</text>
+<rect x="742" y="591" width="399.2" height="13" rx="3" fill="url(#t2Grad)"/>
+<text x="1149.2" y="602" font-family="SF Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">3,210 tok (-4.9%)</text>
+<rect x="736" y="640" width="596" height="36" rx="8" fill="#161F38"/>
+<text x="1034.0" y="663" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#F8FAFC">Identical prompts, greedy temp=0.0, and zero length penalties across all depths</text>
+
+  <!-- Footer -->
+  <line x1="48" y1="734" x2="1352" y2="734" stroke="#243052" stroke-width="1"/>
+  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">Looped Qwen3.8-27B v2 (ckpt_600). Uncapped 16k AIME 2024/2025, GPQA Diamond, MBPP+, and LiveCodeBench v6 16k completing overnight.</text>
+  <text x="1352" y="758" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">github.com/jasontitus/loopedqwen</text>
+</svg>

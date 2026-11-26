@@ -357,7 +357,13 @@ def main() -> None:
                 if not ln.strip():
                     continue
                 r = json.loads(ln)
-                if not r.get("summary") and "T" in r and "i" in r:
+                if (
+                    not r.get("summary")
+                    and "T" in r
+                    and "i" in r
+                    and int(r.get("tokens", 0)) > 0
+                    and r.get("finish") != "abort"
+                ):
                     done[(int(r["T"]), int(r["i"]))] = r
 
         n_total = len(items)
@@ -401,6 +407,8 @@ def main() -> None:
                 text, finish, n_toks, el = generate_with_think_cap(
                     args.server, model_id, prompt_str, max_toks, think_cap
                 )
+            if n_toks == 0 or finish == "abort":
+                raise RuntimeError(f"Aborted/empty response for {bname} T={T} i={i} (finish={finish}, tokens={n_toks})")
             if use_raw_text:
                 passed = grade_fn(items[i], text)
             else:

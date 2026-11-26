@@ -34,6 +34,15 @@
 !/patches/mlx-serve-looped-qwen38/README.md
 !/patches/mlx-serve-looped-qwen38/looped.zig
 !/patches/mlx-serve-looped-qwen38/apply_patch.py
+!/assets/
+/assets/*
+!/assets/charts/
+/assets/charts/*
+!/assets/charts/*.png
+!/assets/charts/*.svg
+!/release/
+/release/*
+!/release/*.md
 !/runs/
 /runs/*
 !/runs/RESULTS.md
