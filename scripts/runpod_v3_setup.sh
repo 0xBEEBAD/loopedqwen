@@ -18,9 +18,14 @@ print("cuda available:", mx.cuda.is_available() if hasattr(mx, "cuda") else "n/a
 '
 
 echo "=== 2. Clone or update repo ($BRANCH) ==="
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
+else
+  REPO_URL="https://github.com/jasontitus/loopedqwen.git"
+fi
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --branch "$BRANCH" --single-branch https://github.com/jasontitus/loopedqwen.git "$REPO_DIR" \
-    || (git clone https://github.com/jasontitus/loopedqwen.git "$REPO_DIR" && cd "$REPO_DIR" && git checkout -B "$BRANCH")
+  git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$REPO_DIR" \
+    || (git clone "$REPO_URL" "$REPO_DIR" && cd "$REPO_DIR" && git checkout -B "$BRANCH")
 else
   cd "$REPO_DIR"
   git fetch origin && git checkout "$BRANCH" && git pull --ff-only origin "$BRANCH" || true

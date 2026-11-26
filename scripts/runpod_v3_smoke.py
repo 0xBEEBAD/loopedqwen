@@ -36,6 +36,16 @@ def read_hf_token() -> str:
     return ""
 
 
+def read_gh_token() -> str:
+    if os.environ.get("GITHUB_TOKEN"):
+        return os.environ["GITHUB_TOKEN"].strip()
+    try:
+        out = subprocess.check_output(["gh", "auth", "token"], text=True, timeout=10).strip()
+        return out
+    except Exception:
+        return ""
+
+
 def gql(api_key: str, query: str, variables: dict | None = None) -> dict:
     payload = {"query": query}
     if variables is not None:
@@ -52,13 +62,15 @@ def gql(api_key: str, query: str, variables: dict | None = None) -> dict:
     return data["data"]
 
 
-def create_pod(api_key: str, *, gpu_type: str, image: str, cloud_type: str, hf_token: str, ssh_pub: str) -> str:
+def create_pod(api_key: str, *, gpu_type: str, image: str, cloud_type: str, hf_token: str, gh_token: str, ssh_pub: str) -> str:
     env = [
         {"key": "PUBLIC_KEY", "value": ssh_pub},
         {"key": "HF_HUB_ENABLE_HF_TRANSFER", "value": "1"},
     ]
     if hf_token:
         env.append({"key": "HF_TOKEN", "value": hf_token})
+    if gh_token:
+        env.append({"key": "GITHUB_TOKEN", "value": gh_token})
     mutation = """
     mutation($input: PodFindAndDeployOnDemandInput!) {
       podFindAndDeployOnDemand(input: $input) {
@@ -70,10 +82,10 @@ def create_pod(api_key: str, *, gpu_type: str, image: str, cloud_type: str, hf_t
         "input": {
             "cloudType": cloud_type,
             "gpuCount": 1,
-            "volumeInGb": 150,
+            "volumeInGb": 120,
             "containerDiskInGb": 30,
-            "minVcpuCount": 8,
-            "minMemoryInGb": 64,
+            "minVcpuCount": 4,
+            "minMemoryInGb": 32,
             "gpuTypeId": gpu_type,
             "name": "loopedqwen-v3-smoke",
             "imageName": image,
@@ -144,19 +156,35 @@ def main() -> None:
 
     api_key = read_runpod_key()
     hf_token = read_hf_token()
+    gh_token = read_gh_token()
     ssh_pub = (Path.home() / ".ssh/id_ed25519.pub").read_text().strip()
+
+    candidates = [(args.gpu, args.cloud)]
+    if args.gpu == "NVIDIA H100 80GB HBM3" and args.cloud == "COMMUNITY":
+        candidates.extend([("NVIDIA H200", "COMMUNITY"), ("NVIDIA H100 80GB HBM3", "ALL")])
 
     pod_id = None
     t_start = time.time()
     try:
-        pod_id = create_pod(
-            api_key,
-            gpu_type=args.gpu,
-            image=args.image,
-            cloud_type=args.cloud,
-            hf_token=hf_token,
-            ssh_pub=ssh_pub,
-        )
+        for gpu_type, cloud_type in candidates:
+            try:
+                pod_id = create_pod(
+                    api_key,
+                    gpu_type=gpu_type,
+                    image=args.image,
+                    cloud_type=cloud_type,
+                    hf_token=hf_token,
+                    gh_token=gh_token,
+                    ssh_pub=ssh_pub,
+                )
+                break
+            except RuntimeError as exc:
+                if "SUPPLY_CONSTRAINT" in str(exc):
+                    print(f"[runpod] Supply constraint on {gpu_type} ({cloud_type}), trying next candidate...", flush=True)
+                    continue
+                raise
+        if not pod_id:
+            raise RuntimeError("No candidate GPU available on RunPod")
         host, port = wait_for_ssh(api_key, pod_id, timeout_s=300)
 
         # Wait a few seconds for sshd inside container to accept connections
@@ -169,8 +197,18 @@ def main() -> None:
             raise RuntimeError("Could not connect via SSH after 12 attempts")
 
         remote_script = f"""set -euo pipefail
+# Load RunPod container env vars (sshd non-interactive sessions often skip /etc/environment)
+if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
 export HF_HUB_ENABLE_HF_TRANSFER=1
-git clone --branch feat/v3-bugopt --single-branch https://github.com/jasontitus/loopedqwen.git /workspace/loopedqwen
+if [ -z "${{GITHUB_TOKEN:-}}" ] && [ -r /proc/1/environ ]; then
+  eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN)=' | sed 's/^/export /')" || true
+fi
+if [ -n "${{GITHUB_TOKEN:-}}" ]; then
+  REPO_URL="https://x-access-token:${{GITHUB_TOKEN}}@github.com/jasontitus/loopedqwen.git"
+else
+  REPO_URL="https://github.com/jasontitus/loopedqwen.git"
+fi
+git clone --branch feat/v3-bugopt --single-branch "$REPO_URL" /workspace/loopedqwen
 cd /workspace/loopedqwen
 bash scripts/runpod_v3_setup.sh
 
