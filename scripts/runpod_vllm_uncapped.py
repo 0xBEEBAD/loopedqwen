@@ -64,10 +64,10 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Prioritize 141 GB H200 / 180 GB B200 so 86k context + 24 concurrent sequences fit effortlessly
+    # Prioritize 141 GB H200 ($3.59/hr Community -> $5.29/hr Secure) / 180 GB B200
     candidates = [
-        ("NVIDIA H200", "SECURE"),
         ("NVIDIA H200", "COMMUNITY"),
+        ("NVIDIA H200", "SECURE"),
         ("NVIDIA B200", "SECURE"),
         ("NVIDIA H100 80GB HBM3", "COMMUNITY"),
         ("NVIDIA H100 80GB HBM3", "SECURE"),
@@ -274,7 +274,7 @@ mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
                     host,
                     port,
                     "if [ -f /workspace/vllm_uncapped.rc ]; then echo DONE:$(cat /workspace/vllm_uncapped.rc); fi; "
-                    "grep -E '(>>>|<<<|\\[RESULT|\\[queue|\\[smoke)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
+                    "grep -E '(>>>|<<<|\\[RESULT|\\[queue|\\[smoke|\\[stream)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
                 )
             except Exception as exc:
                 print(f"[poll {(time.time()-t0)/60:.1f}m] [{args.label}] SSH transient ({exc})", flush=True)

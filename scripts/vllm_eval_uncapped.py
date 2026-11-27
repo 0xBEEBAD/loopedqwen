@@ -319,7 +319,7 @@ def run_worker_depth(
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
     max_model_len = max(cap_tokens + 4096, 69632)
     if vram_gb >= 130.0:
-        max_num_seqs = 24 if T >= 3 else 28
+        max_num_seqs = 24 if T >= 4 else (36 if T == 3 else 48)
         gpu_mem_util = 0.97
     elif vram_gb >= 75.0:
         # 80 GB fallback: cap context to 67,584 and concurrency to 6
@@ -621,7 +621,7 @@ def run_worker_depth(
 def aggregate_uncapped_scoreboard(out_dir: Path, out_name: str = "scoreboard_uncapped.json") -> dict:
     board: Dict[str, Any] = {}
     for p in sorted(out_dir.glob("*_T*.jsonl")):
-        lines = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+        lines = [json.loads(l) for l in p.read_text().split("\n") if l.strip()]
         sums = [r for r in lines if r.get("summary")]
         if not sums:
             continue
@@ -637,18 +637,16 @@ def aggregate_uncapped_scoreboard(out_dir: Path, out_name: str = "scoreboard_unc
     for sname, data in board.items():
         rep_s: Dict[str, Any] = {"depths": data["depths"]}
         for cap_key, field in (("64k", "passed_64k"), ("80k", "passed")):
-            if "1" in data["items"] and "2" in data["items"]:
-                i1, i2 = data["items"]["1"], data["items"]["2"]
-                common = sorted(set(i1) & set(i2))
-                w = sum((not i1[k][field]) and i2[k][field] for k in common)
-                l = sum(i1[k][field] and (not i2[k][field]) for k in common)
-                rep_s[f"T2_vs_T1_{cap_key}"] = {"wins": w, "losses": l, "net": w - l}
-            if "1" in data["items"] and "3" in data["items"]:
-                i1, i3 = data["items"]["1"], data["items"]["3"]
-                common = sorted(set(i1) & set(i3))
-                w = sum((not i1[k][field]) and i3[k][field] for k in common)
-                l = sum(i1[k][field] and (not i3[k][field]) for k in common)
-                rep_s[f"T3_vs_T1_{cap_key}"] = {"wins": w, "losses": l, "net": w - l}
+            if "1" in data["items"]:
+                i1 = data["items"]["1"]
+                for d_str in sorted(data["items"], key=lambda x: int(x)):
+                    if d_str == "1":
+                        continue
+                    id_map = data["items"][d_str]
+                    common = sorted(set(i1) & set(id_map))
+                    w = sum((not i1[k][field]) and id_map[k][field] for k in common)
+                    l = sum(i1[k][field] and (not id_map[k][field]) for k in common)
+                    rep_s[f"T{d_str}_vs_T1_{cap_key}"] = {"wins": w, "losses": l, "net": w - l}
         report[sname] = rep_s
 
     (out_dir / out_name).write_text(json.dumps(report, indent=2) + "\n")
