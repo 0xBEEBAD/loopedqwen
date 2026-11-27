@@ -64,22 +64,14 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Require >=94 GB VRAM when cap_tokens > 65536 so 80k cap is never downgraded to 64k!
+    # Strictly HBM3/HBM3e >=94 GB GPUs (3.9-4.8 TB/s -> 4x faster & ~2.5x cheaper/token than GDDR7)
     candidates = [
-        ("NVIDIA H200 NVL", "SECURE"),
         ("NVIDIA H200", "COMMUNITY"),
+        ("NVIDIA H200 NVL", "SECURE"),
         ("NVIDIA H200", "SECURE"),
         ("NVIDIA H100 NVL", "COMMUNITY"),
         ("NVIDIA H100 NVL", "SECURE"),
-        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "COMMUNITY"),
-        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "SECURE"),
-        ("NVIDIA B200", "SECURE"),
     ]
-    if args.cap_tokens <= 65536:
-        candidates.extend([
-            ("NVIDIA H100 80GB HBM3", "COMMUNITY"),
-            ("NVIDIA H100 80GB HBM3", "SECURE"),
-        ])
 
     pod_id = ""
     host = ""
@@ -87,49 +79,54 @@ def main() -> None:
     t0 = time.time()
 
     try:
-        for gpu_type, cloud_type in candidates:
-            try:
-                cand_id = create_train_pod(
-                    api_key,
-                    gpu_type=gpu_type,
-                    image=args.image,
-                    cloud_type=cloud_type,
-                    hf_token=hf_token,
-                    gh_token=gh_token,
-                    ssh_pub=ssh_pub,
-                )
-            except RuntimeError as exc:
-                msg = str(exc)
-                if "SUPPLY_CONSTRAINT" in msg or "CONCURRENCY_EXCEEDED" in msg:
-                    print(f"[{args.label}] {gpu_type} ({cloud_type}) unavailable, trying next...", flush=True)
-                    continue
-                raise
-
-            print(f"[{args.label}] Waiting for fast SSH on {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
-            try:
-                cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=150)
-                ok = False
-                for _ in range(10):
-                    if ssh_run(
-                        cand_host,
-                        cand_port,
-                        "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
-                        "python3 -c 'import torch; assert torch.cuda.is_available(); x = torch.ones(8, device=\"cuda\"); print(\"CUDA_OK\", torch.cuda.get_device_name(0))'",
-                        timeout_s=45,
-                    ) == 0:
-                        ok = True
-                        break
-                    time.sleep(4)
-                if ok:
-                    pod_id, host, port = cand_id, cand_host, cand_port
-                    break
-                terminate_pod(api_key, cand_id)
-            except Exception as exc:
-                print(f"[{args.label}] Preflight failed on {cand_id} ({exc}); terminating...", flush=True)
+        for _wait_round in range(30):
+            for gpu_type, cloud_type in candidates:
                 try:
+                    cand_id = create_train_pod(
+                        api_key,
+                        gpu_type=gpu_type,
+                        image=args.image,
+                        cloud_type=cloud_type,
+                        hf_token=hf_token,
+                        gh_token=gh_token,
+                        ssh_pub=ssh_pub,
+                    )
+                except RuntimeError as exc:
+                    msg = str(exc)
+                    if "SUPPLY_CONSTRAINT" in msg or "CONCURRENCY_EXCEEDED" in msg:
+                        print(f"[{args.label}] {gpu_type} ({cloud_type}) unavailable, trying next...", flush=True)
+                        continue
+                    raise
+
+                print(f"[{args.label}] Waiting for fast SSH on {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
+                try:
+                    cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=150)
+                    ok = False
+                    for _ in range(10):
+                        if ssh_run(
+                            cand_host,
+                            cand_port,
+                            "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
+                            "python3 -c 'import torch; assert torch.cuda.is_available(); x = torch.ones(8, device=\"cuda\"); print(\"CUDA_OK\", torch.cuda.get_device_name(0))'",
+                            timeout_s=45,
+                        ) == 0:
+                            ok = True
+                            break
+                        time.sleep(4)
+                    if ok:
+                        pod_id, host, port = cand_id, cand_host, cand_port
+                        break
                     terminate_pod(api_key, cand_id)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print(f"[{args.label}] Preflight failed on {cand_id} ({exc}); terminating...", flush=True)
+                    try:
+                        terminate_pod(api_key, cand_id)
+                    except Exception:
+                        pass
+            if pod_id:
+                break
+            print(f"[{args.label}] HBM3/H200 slot busy (waiting 30s for active H200 to finish)...", flush=True)
+            time.sleep(30)
 
         if not pod_id:
             raise RuntimeError(f"[{args.label}] No healthy GPU pod booted within 150s")
