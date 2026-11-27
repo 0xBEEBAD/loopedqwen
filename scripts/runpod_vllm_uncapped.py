@@ -64,11 +64,11 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Strictly 141-143 GB H200 HBM3e (4.8 TB/s -> fastest & cheapest per token, full 80k cap + max_num_seqs=36/48)
+    # Strictly 141-143 GB H200 NVL / H200 with CUDA 13 (>=580) drivers ($3.79/hr H200 NVL first)
     candidates = [
-        ("NVIDIA H200", "COMMUNITY"),
         ("NVIDIA H200 NVL", "SECURE"),
         ("NVIDIA H200", "SECURE"),
+        ("NVIDIA H200", "COMMUNITY"),
     ]
 
     pod_id = ""

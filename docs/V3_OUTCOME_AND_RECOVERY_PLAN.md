@@ -13,11 +13,14 @@
    - **AIME 2025 (`n=30`):** Stock `T=1` `90.0%` (`27/30`, `19,567` tok) → `T=2` **`96.7%` (`29/30`, `+2 / -0` losses, `-22.8%` tok)** → **`T=3` `100.0%` (`30/30`, `+3 / -0` losses, `0` caps, `17,643` tok)**.
    - **AIME 2024 (`n=30`):** Stock `T=1` `86.7%` (`64k`) / `93.3%` (`80k`, `20,184` tok) → **`T=2` `96.7%` (`29/30` at both `64k` & `80k`, `+3 / -0` at `64k`, `-44.9%` tok)**.
    - Crucially, **`T=3` beating `T=2` (`96.7% → 100.0%` on AIME 2025; `80.8% → 82.3%` on full `n=198` GPQA Diamond) uses the exact same checkpoint weights**, proving pure test-time recurrent depth gains independent of SFT weight changes.
-2. **Large Token-Budget & Latency Wins on Hard Coding (`24k`–`64k` Caps):**
-   - **LiveCodeBench v6 (`sub60`):** `+11.7 pp` at `24k` (`60.0% → 71.7%`), `+1.7 pp` at `64k` (`76.7% → 78.3%`), while cutting tokens by **`-55.7%`** (`28,729 → 12,724` tok).
+2. **Large Full-Benchmark Competitive Coding & General Reasoning Wins (`T=3 > T=2 > T=1` on Identical Weights):**
+   - **Full `LiveCodeBench v6` (`n=175`, `80k` `xhigh`):** Stock `T=1` `72.6%` (`127/175`, `31,566` tok) → `T=2` **`73.1%`** (`128/175`, `13,147` tok) → **`T=3` `78.9%` (`138/175`, `+6.3 pp` over `80k` Stock `T=1` (`+21 / -10`), `+5.1 pp` at `64k`, `+17.1 pp` at `24k`, `-52.1%` fewer tokens!)**.
+   - **MMLU-Pro (`n=500`, `32k` `xhigh`):** Stock `T=1` `82.2%` (`4,968` tok) → **`T=3` `83.2%` (`+1.0 pp`, `+27 / -22`, `-68.2%` tok; `+3.2 pp` over `T=2`)**.
+   - **HumanEval+ Think (`n=164`):** `81.7% (T=1)` → `82.3% (T=2)` → **`82.9% (T=3, +1.2 pp, -65.9% tok)`**.
    - **Stage 2 RLVR Verification (`420` unit-tested `KodCode`/`LeetCode`/`MBPP` tasks):** `T=2/3` solved **`51 / 93` (`54.8%`)** of the problems that greedy Stock `T=1` failed.
-3. **Eliminated `>91%` of `v2`'s Direct (No-`<think>`) Coding Regression:**
-   - `v2_coder` dropped `-7.3 pp` on `HumanEval+ Direct` due to bare synthetic code stubs overwriting Stock Qwen's inline comments; `v3`'s unit-test-verified Qwen3.8 Direct completions + Direct KL anchoring narrowed the gap to `-0.6 pp` (`131/164` vs `130/164`, `+1 / -2`).
+3. **Reversed `v2`'s Direct (No-`<think>`) Coding Regressions Into Clean Wins:**
+   - **MBPP+ Direct (`n=378` full):** `77.5% (T=1)` → **`79.6% (T=2, +2.1 pp, +11 / -3)`** / **`78.8% (T=3, +1.3 pp)`** *(vs. `-2.4 pp` in `v2`)*.
+   - **HumanEval+ Direct (`n=164` full):** `79.9% (T=1)` → **`81.7% (T=2, +1.8 pp, +4 / -1)`** / **`80.5% (T=3, +0.6 pp)`** *(vs. `-7.3 pp` in `v2`)*.
 4. **Production Systems Stack Complete:**
    - Native `vllm_looped_qwen38` (`0.34.0` CUDA Graphs + `80`/`96`-layer per-pass GDN+FA state, `46×` faster eval, `1.02M` KV tokens on `H200`) + re-calibrated BF16 `model-mtp.safetensors` (`85–90%` top-1 draft agreement for `99%` single-stream `mlx-serve` tok/s parity on Apple Silicon).
 
