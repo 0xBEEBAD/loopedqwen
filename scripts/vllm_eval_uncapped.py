@@ -296,8 +296,8 @@ def run_worker_depth(
     from vllm import LLM, ModelRegistry, SamplingParams
     from vllm.plugins import load_general_plugins
 
-    # Refresh prev_dir from HF right before running depth T (picks up newly uploaded T=1 files!)
-    if prev_dir and hf_repo and os.environ.get("HF_TOKEN"):
+    # Refresh prev_dir from HF right before running depth T in stage1a-completion mode
+    if mode == "stage1a-completion" and prev_dir and hf_repo and os.environ.get("HF_TOKEN"):
         try:
             from huggingface_hub import snapshot_download
             snapshot_download(
@@ -341,6 +341,7 @@ def run_worker_depth(
     # mathematically & bit-for-bit identical to stock Qwen3_5ForCausalLM (verified 100% parity).
     llm_kwargs: Dict[str, Any] = dict(
         model=model_id,
+        hf_overrides={"architectures": ["LoopedQwen3_5ForCausalLM"]},
         dtype="bfloat16",
         max_model_len=max_model_len,
         gpu_memory_utilization=gpu_mem_util,
@@ -348,8 +349,6 @@ def run_worker_depth(
         enable_prefix_caching=bool(aime_trials > 1),
         additional_config={"gdn_prefill_backend": "triton"},
     )
-    if T > 1 or ckpt:
-        llm_kwargs["hf_overrides"] = {"architectures": ["LoopedQwen3_5ForCausalLM"]}
     llm = LLM(**llm_kwargs)
 
     # 2-second smoke test
