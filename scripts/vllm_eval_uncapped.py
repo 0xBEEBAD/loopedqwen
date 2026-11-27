@@ -182,39 +182,98 @@ def load_suites_for_mode(mode: str, cache_dir: Path, cap_tokens: int = 81920, ai
             },
         }
 
+    if mode == "gate0-deep":
+        aime_all = pq.read_table(str(ROOT / "data/aime.parquet")).to_pylist()
+        aime24 = [r for r in aime_all if "2024_AIME" in str(r.get("url", ""))] or aime_all[-30:]
+        aime25 = [json.loads(l) for l in (ROOT / "data/public_benchmarks/aime_2025.jsonl").read_text().splitlines() if l.strip()]
+        hefix_pq = download_parquet_cached(
+            "https://huggingface.co/api/datasets/bigcode/humanevalpack/parquet/python/test/0.parquet",
+            cache_dir / "humanevalpack_python_test.parquet",
+        )
+        hefix_items = pq.read_table(str(hefix_pq)).to_pylist()
+        deep_depths = (1, 2, 3, 4, 5, 6)
+        return {
+            "humanevalfix_think": {
+                "items": hefix_items, "thinking": True, "effort": "xhigh",
+                "max_tokens": 32768, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+                "depths": deep_depths, "reuse_prev": False,
+            },
+            "aime_2024_official": {
+                "items": aime24, "thinking": True, "effort": "xhigh",
+                "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+                "depths": deep_depths, "reuse_prev": False,
+            },
+            "aime_2025_official": {
+                "items": aime25, "thinking": True, "effort": "xhigh",
+                "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+                "depths": deep_depths, "reuse_prev": False,
+            },
+        }
+
     raise ValueError(f"Unknown mode: {mode}")
 
 
-def load_prev_finished(prev_dir: Optional[Path], sname: str, T: int) -> Dict[int, dict]:
-    if not prev_dir:
-        return {}
-    p = prev_dir / f"{sname}_T{T}.jsonl"
-    if not p.exists():
-        return {}
+def load_cached_or_prev(
+    out_dir: Path,
+    prev_dir: Optional[Path],
+    sname: str,
+    T: int,
+    *,
+    reuse_prev_stops: bool,
+    reuse_t1_completed: bool,
+) -> Dict[int, dict]:
     done: Dict[int, dict] = {}
-    for line in p.read_text().splitlines():
-        if not line.strip():
-            continue
-        r = json.loads(line)
-        if r.get("summary"):
-            continue
-        if r.get("finish") != "length":
-            idx = int(r["i"])
-            ok = bool(r["passed"])
-            ntok = int(r["tokens"])
-            done[idx] = {
-                "suite": sname,
-                "T": T,
-                "i": idx,
-                "passed_24k": ok,
-                "passed_64k": ok,
-                "passed": ok,
-                "tokens": ntok,
-                "finish_24k": "stop",
-                "finish_64k": "stop",
-                "finish": str(r.get("finish", "stop")),
-                "reused_24k_stop": True,
-            }
+
+    # 1. For unmodified Stock T=1, reuse already-completed 80k full suites (AIME 24/25, HE+)
+    if T == 1 and reuse_t1_completed and prev_dir:
+        p80 = prev_dir / f"{sname}_T1.jsonl"
+        if p80.exists():
+            lines = [json.loads(l) for l in p80.read_text().split("\n") if l.strip()]
+            if any(r.get("summary") for r in lines) and any("passed_64k" in r for r in lines):
+                for r in lines:
+                    if not r.get("summary"):
+                        done[int(r["i"])] = r
+
+    # 2. For stage1a-completion, reuse deterministic 24k stop items
+    if reuse_prev_stops and prev_dir:
+        p = prev_dir / f"{sname}_T{T}.jsonl"
+        if p.exists():
+            for line in p.read_text().split("\n"):
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("summary"):
+                    continue
+                if r.get("finish") != "length":
+                    idx = int(r["i"])
+                    ok = bool(r["passed"])
+                    ntok = int(r["tokens"])
+                    done[idx] = {
+                        "suite": sname,
+                        "T": T,
+                        "i": idx,
+                        "passed_24k": ok,
+                        "passed_64k": ok,
+                        "passed": ok,
+                        "tokens": ntok,
+                        "finish_24k": "stop",
+                        "finish_64k": "stop",
+                        "finish": str(r.get("finish", "stop")),
+                        "reused_24k_stop": True,
+                    }
+
+    # 3. Resume any crash-safe per-rollout streamed items from .stream.jsonl
+    sp = out_dir / f"{sname}_T{T}.stream.jsonl"
+    if sp.exists():
+        for line in sp.read_text().split("\n"):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+                if "i" in r and "passed_64k" in r:
+                    done[int(r["i"])] = r
+            except Exception:
+                continue
     return done
 
 
@@ -286,7 +345,7 @@ def run_worker_depth(
         max_model_len=max_model_len,
         gpu_memory_utilization=gpu_mem_util,
         max_num_seqs=max_num_seqs,
-        enable_prefix_caching=False,
+        enable_prefix_caching=bool(aime_trials > 1),
         additional_config={"gdn_prefill_backend": "triton"},
     )
     if T > 1 or ckpt:
@@ -314,19 +373,27 @@ def run_worker_depth(
     pending_jobs: List[Tuple[str, int, dict, dict, SamplingParams, str]] = []
     suite_reused: Dict[str, Dict[int, dict]] = {}
     active_suites: List[str] = []
+    t1_reusable_suites = {"aime_2024_official", "aime_2025_official", "humaneval_plus_direct"}
 
     for sname, cfg in suites.items():
         if T not in cfg["depths"]:
             continue
         out_f = out_dir / f"{sname}_T{T}.jsonl"
         if out_f.exists():
-            existing = [json.loads(l) for l in out_f.read_text().splitlines() if l.strip()]
+            existing = [json.loads(l) for l in out_f.read_text().split("\n") if l.strip()]
             if any(r.get("summary") for r in existing):
                 print(f"[skip] {sname} T={T} already completed in {out_f}!", flush=True)
                 continue
 
         active_suites.append(sname)
-        reused = load_prev_finished(prev_dir, sname, T) if cfg.get("reuse_prev") else {}
+        reused = load_cached_or_prev(
+            out_dir,
+            prev_dir,
+            sname,
+            T,
+            reuse_prev_stops=bool(cfg.get("reuse_prev")),
+            reuse_t1_completed=(T == 1 and aime_trials == 1 and sname in t1_reusable_suites),
+        )
         suite_reused[sname] = reused
         items = cfg["items"]
         thinking = cfg["thinking"]
@@ -360,74 +427,137 @@ def run_worker_depth(
             n_queued += 1
 
         print(
-            f"[queue T={T}] {sname}: total={len(items)}, reused_stops={len(reused)}, "
+            f"[queue T={T}] {sname}: total={len(items)}, reused_or_cached={len(reused)}, "
             f"to_generate_at_{cfg['max_tokens']}={n_queued}",
             flush=True,
         )
 
+    def _grade_and_pack(sname: str, idx: int, it: dict, cfg: dict, out_obj) -> dict:
+        gen = out_obj.outputs[0]
+        tids = list(gen.token_ids)
+        n_tok = len(tids)
+        thinking = cfg["thinking"]
+        raw_80k = gen.text
+        full_80k = f"<think>\n{raw_80k}" if (thinking and not raw_80k.lstrip().startswith("<think>")) else raw_80k
+        finish_80k = str(gen.finish_reason or "stop")
+        pass_80k = bool(grade_item_for(sname, it, full_80k, thinking))
+
+        if n_tok <= 65536:
+            pass_64k = pass_80k
+            finish_64k = finish_80k if n_tok < 65536 or finish_80k == "stop" else "length"
+        else:
+            txt_64k = tok.decode(tids[:65536], skip_special_tokens=True)
+            full_64k = f"<think>\n{txt_64k}" if (thinking and not txt_64k.lstrip().startswith("<think>")) else txt_64k
+            pass_64k = bool(grade_item_for(sname, it, full_64k, thinking))
+            finish_64k = "length"
+
+        if n_tok <= 24576:
+            pass_24k = pass_80k
+            finish_24k = finish_80k if n_tok < 24576 or finish_80k == "stop" else "length"
+        else:
+            txt_24k = tok.decode(tids[:24576], skip_special_tokens=True)
+            full_24k = f"<think>\n{txt_24k}" if (thinking and not txt_24k.lstrip().startswith("<think>")) else txt_24k
+            pass_24k = bool(grade_item_for(sname, it, full_24k, thinking))
+            finish_24k = "length"
+
+        tail_snip = raw_80k.rpartition("</think>")[2][-240:] if "</think>" in raw_80k else raw_80k[-240:]
+        return {
+            "suite": sname,
+            "T": T,
+            "i": idx,
+            "passed_24k": pass_24k,
+            "passed_64k": pass_64k,
+            "passed": pass_80k,
+            "tokens": n_tok,
+            "finish_24k": finish_24k,
+            "finish_64k": finish_64k,
+            "finish": finish_80k,
+            "reused_24k_stop": False,
+            "tail": tail_snip,
+        }
+
     gen_results: Dict[Tuple[str, int], dict] = {}
     dt_all = 0.0
     if pending_jobs:
-        # Longest-Job-First: schedule 80k-cap prompts at t=0 so stragglers never wait behind short prompts
+        # Longest-Job-First + Sliding-Window Backfill:
+        # 80k prompts enter at t=0; medium/short prompts continuously backfill freed KV slots
+        # during the 80k straggler tail, while every finished rollout flushes immediately!
         pending_jobs.sort(key=lambda j: -int(j[4].max_tokens))
         print(
-            f"\n>>> [vLLM-80k T={T}] Generating {len(pending_jobs)} combined long-horizon sequences "
-            f"(cap={cap_tokens}) across {len(active_suites)} suites ...",
+            f"\n>>> [vLLM-80k T={T}] Streaming {len(pending_jobs)} sequences "
+            f"(cap={cap_tokens}) across {len(active_suites)} suites with crash-safe .stream.jsonl cache ...",
             flush=True,
         )
         t0 = time.perf_counter()
-        outputs = llm.generate([j[5] for j in pending_jobs], [j[4] for j in pending_jobs])
+        tot_gen_toks = 0
+
+        stream_handles = {s: (out_dir / f"{s}_T{T}.stream.jsonl").open("a") for s in active_suites}
+        try:
+            if hasattr(llm, "llm_engine") and hasattr(llm.llm_engine, "add_request") and hasattr(llm.llm_engine, "step"):
+                job_map: Dict[str, Tuple[str, int, dict, dict]] = {}
+                max_in_flight = max(max_num_seqs + 4, int(max_num_seqs * 1.25))
+                next_j = 0
+                in_flight = 0
+                done_cnt = 0
+
+                while next_j < len(pending_jobs) or in_flight > 0:
+                    while next_j < len(pending_jobs) and in_flight < max_in_flight:
+                        sname, idx, it, cfg, sp_obj, p_str = pending_jobs[next_j]
+                        req_id = f"T{T}_{sname}_{idx}_{next_j}"
+                        job_map[req_id] = (sname, idx, it, cfg)
+                        llm.llm_engine.add_request(req_id, p_str, sp_obj)
+                        next_j += 1
+                        in_flight += 1
+
+                    step_outs = llm.llm_engine.step()
+                    for ro in step_outs:
+                        if not ro.finished:
+                            continue
+                        in_flight -= 1
+                        done_cnt += 1
+                        sname, idx, it, cfg = job_map.pop(ro.request_id)
+                        rec = _grade_and_pack(sname, idx, it, cfg, ro)
+                        tot_gen_toks += rec["tokens"]
+                        gen_results[(sname, idx)] = rec
+                        fh = stream_handles[sname]
+                        fh.write(json.dumps(rec) + "\n")
+                        fh.flush()
+
+                        if done_cnt % 25 == 0 or done_cnt == len(pending_jobs):
+                            el = time.perf_counter() - t0
+                            print(
+                                f"  [stream T={T}] {done_cnt}/{len(pending_jobs)} done "
+                                f"(in_flight={in_flight}, {tot_gen_toks / max(1e-6, el):.1f} tok/s, {el:.0f}s)",
+                                flush=True,
+                            )
+                            if api is not None and done_cnt % 50 == 0:
+                                try:
+                                    sp_path = out_dir / f"{sname}_T{T}.stream.jsonl"
+                                    api.upload_file(
+                                        path_or_fileobj=str(sp_path),
+                                        path_in_repo=f"{hf_out_prefix}/{sp_path.name}",
+                                        repo_id=hf_repo,
+                                    )
+                                except Exception:
+                                    pass
+            else:
+                outputs = llm.generate([j[5] for j in pending_jobs], [j[4] for j in pending_jobs])
+                for (sname, idx, it, cfg, _, _), out in zip(pending_jobs, outputs):
+                    rec = _grade_and_pack(sname, idx, it, cfg, out)
+                    tot_gen_toks += rec["tokens"]
+                    gen_results[(sname, idx)] = rec
+                    stream_handles[sname].write(json.dumps(rec) + "\n")
+                    stream_handles[sname].flush()
+        finally:
+            for fh in stream_handles.values():
+                fh.close()
+
         dt_all = time.perf_counter() - t0
-        tot_gen_toks = sum(len(o.outputs[0].token_ids) for o in outputs)
         print(
             f"<<< [vLLM-80k T={T}] Finished {len(pending_jobs)} sequences ({tot_gen_toks} tokens) "
             f"in {dt_all:.1f}s ({tot_gen_toks / max(1e-6, dt_all):.1f} tok/s)!",
             flush=True,
         )
-
-        for (sname, idx, it, cfg, _, _), out in zip(pending_jobs, outputs):
-            gen = out.outputs[0]
-            tids = list(gen.token_ids)
-            n_tok = len(tids)
-            thinking = cfg["thinking"]
-            raw_80k = gen.text
-            full_80k = f"<think>\n{raw_80k}" if (thinking and not raw_80k.lstrip().startswith("<think>")) else raw_80k
-            finish_80k = str(gen.finish_reason or "stop")
-            pass_80k = bool(grade_item_for(sname, it, full_80k, thinking))
-
-            if n_tok <= 65536:
-                pass_64k = pass_80k
-                finish_64k = finish_80k if n_tok < 65536 or finish_80k == "stop" else "length"
-            else:
-                txt_64k = tok.decode(tids[:65536], skip_special_tokens=True)
-                full_64k = f"<think>\n{txt_64k}" if (thinking and not txt_64k.lstrip().startswith("<think>")) else txt_64k
-                pass_64k = bool(grade_item_for(sname, it, full_64k, thinking))
-                finish_64k = "length"
-
-            if n_tok <= 24576:
-                pass_24k = pass_80k
-                finish_24k = finish_80k if n_tok < 24576 or finish_80k == "stop" else "length"
-            else:
-                txt_24k = tok.decode(tids[:24576], skip_special_tokens=True)
-                full_24k = f"<think>\n{txt_24k}" if (thinking and not txt_24k.lstrip().startswith("<think>")) else txt_24k
-                pass_24k = bool(grade_item_for(sname, it, full_24k, thinking))
-                finish_24k = "length"
-
-            tail_snip = raw_80k.rpartition("</think>")[2][-240:] if "</think>" in raw_80k else raw_80k[-240:]
-            gen_results[(sname, idx)] = {
-                "suite": sname,
-                "T": T,
-                "i": idx,
-                "passed_24k": pass_24k,
-                "passed_64k": pass_64k,
-                "passed": pass_80k,
-                "tokens": n_tok,
-                "finish_24k": finish_24k,
-                "finish_64k": finish_64k,
-                "finish": finish_80k,
-                "reused_24k_stop": False,
-                "tail": tail_snip,
-            }
 
     for sname in active_suites:
         cfg = suites[sname]
@@ -531,9 +661,10 @@ def main() -> None:
     ap.add_argument("--model", default="Qwen/Qwen3.8-27B")
     ap.add_argument("--ckpt", default="", help="Adapter safetensors (optional for stock T=1)")
     ap.add_argument("--passes", default="2,3,1")
-    ap.add_argument("--mode", choices=["stage1a-completion", "full-external"], default="stage1a-completion")
+    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep"], default="stage1a-completion")
     ap.add_argument("--cap-tokens", type=int, default=81920, help="Max new tokens (default 81920 = 80k)")
     ap.add_argument("--aime-trials", type=int, default=1)
+    ap.add_argument("--clamp-pass-idx", default="", help="Optional VLLM_LOOPED_CLAMP_PASS_IDX (e.g. '2' for T=5,6 Gate 0)")
     ap.add_argument("--out-dir", default="runs/v3_bugopt/vllm_eval_stage1a_80k")
     ap.add_argument("--prev-dir", default="runs/v3_bugopt/vllm_eval_stage1a_600")
     ap.add_argument("--hf-repo", default="")
@@ -568,6 +699,8 @@ def main() -> None:
     for T in depths:
         env = os.environ.copy()
         env["VLLM_LOOPED_NUM_PASSES"] = str(T)
+        if args.clamp_pass_idx:
+            env["VLLM_LOOPED_CLAMP_PASS_IDX"] = str(args.clamp_pass_idx)
         if T > 1:
             assert ckpt_abs and Path(ckpt_abs).exists(), f"Missing --ckpt for T={T}: {ckpt_abs}"
             env["VLLM_LOOPED_CKPT"] = ckpt_abs

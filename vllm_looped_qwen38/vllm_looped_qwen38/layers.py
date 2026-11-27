@@ -178,6 +178,18 @@ class SlicedLoRALinear(nn.Module):
 
         self._n_slices = len(self._ranges)
 
+    @torch.no_grad()
+    def update_slices_(
+        self,
+        slices: Sequence[Tuple[int, int, torch.Tensor, torch.Tensor]],
+    ) -> None:
+        """Overwrite LoRA slice buffers in-place, preserving CUDA-Graph `data_ptr()`s."""
+        assert len(slices) == self._n_slices, f"Slice count mismatch: {len(slices)} != {self._n_slices}"
+        for idx, (start, end, a_t, b_eff_t) in enumerate(slices):
+            assert (int(start), int(end)) == self._ranges[idx]
+            getattr(self, f"a_t_{idx}").copy_(a_t)
+            getattr(self, f"b_t_{idx}").copy_(b_eff_t)
+
     def forward(self, x: torch.Tensor):
         res = self.base(x)
         if isinstance(res, tuple):

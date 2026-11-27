@@ -169,6 +169,12 @@ def _attach_layer_loras(
     def _to_dev(pair):
         return (pair[0].to(device=device), pair[1].to(device=device)) if pair is not None else None
 
+    def _wrap_or_update(mod: nn.Module, slices) -> nn.Module:
+        if isinstance(mod, SlicedLoRALinear):
+            mod.update_slices_(slices)
+            return mod
+        return SlicedLoRALinear(mod, slices, fp32_eval=fp32_eval)
+
     if layer.layer_type == "linear_attention":
         la = layer.linear_attn
         key_dim = config.linear_num_key_heads * config.linear_key_head_dim
@@ -182,9 +188,7 @@ def _attach_layer_loras(
             lora_alpha=lora_alpha, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, dtype=dtype,
         ))
         if pair is not None:
-            la.in_proj_qkvz = SlicedLoRALinear(
-                la.in_proj_qkvz, [(0, qkv_dim, pair[0], pair[1])], fp32_eval=fp32_eval
-            )
+            la.in_proj_qkvz = _wrap_or_update(la.in_proj_qkvz, [(0, qkv_dim, pair[0], pair[1])])
             n_attached += 1
 
         # in_proj_ba layout (Qwen3.5 gqa_interleaved_layout=False): [b (0:48), a (48:96)]
@@ -202,7 +206,7 @@ def _attach_layer_loras(
         if pa is not None:
             ba_slices.append((num_v_heads, 2 * num_v_heads, pa[0], pa[1]))
         if ba_slices:
-            la.in_proj_ba = SlicedLoRALinear(la.in_proj_ba, ba_slices, fp32_eval=fp32_eval)
+            la.in_proj_ba = _wrap_or_update(la.in_proj_ba, ba_slices)
             n_attached += len(ba_slices)
 
         # out_proj (standalone)
@@ -211,9 +215,7 @@ def _attach_layer_loras(
             lora_alpha=lora_alpha, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, dtype=dtype,
         ))
         if po is not None:
-            la.out_proj = SlicedLoRALinear(
-                la.out_proj, [(0, config.hidden_size, po[0], po[1])], fp32_eval=fp32_eval
-            )
+            la.out_proj = _wrap_or_update(la.out_proj, [(0, config.hidden_size, po[0], po[1])])
             n_attached += 1
     else:
         sa = layer.self_attn
@@ -241,7 +243,7 @@ def _attach_layer_loras(
         if pv is not None:
             qkv_slices.append((q_dim + kv_dim, q_dim + 2 * kv_dim, pv[0], pv[1]))
         if qkv_slices:
-            sa.qkv_proj = SlicedLoRALinear(sa.qkv_proj, qkv_slices, fp32_eval=fp32_eval)
+            sa.qkv_proj = _wrap_or_update(sa.qkv_proj, qkv_slices)
             n_attached += len(qkv_slices)
 
         po = _to_dev(fold_lora_pair(
@@ -249,9 +251,7 @@ def _attach_layer_loras(
             lora_alpha=lora_alpha, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, dtype=dtype,
         ))
         if po is not None:
-            sa.o_proj = SlicedLoRALinear(
-                sa.o_proj, [(0, config.hidden_size, po[0], po[1])], fp32_eval=fp32_eval
-            )
+            sa.o_proj = _wrap_or_update(sa.o_proj, [(0, config.hidden_size, po[0], po[1])])
             n_attached += 1
 
     # MLP: gate_up_proj layout is [gate (0:I), up (I:2*I)]
@@ -261,8 +261,8 @@ def _attach_layer_loras(
         lora_alpha=lora_alpha, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, dtype=dtype,
     ))
     if pu is not None:
-        layer.mlp.gate_up_proj = SlicedLoRALinear(
-            layer.mlp.gate_up_proj, [(inter, 2 * inter, pu[0], pu[1])], fp32_eval=fp32_eval
+        layer.mlp.gate_up_proj = _wrap_or_update(
+            layer.mlp.gate_up_proj, [(inter, 2 * inter, pu[0], pu[1])]
         )
         n_attached += 1
 
@@ -271,8 +271,8 @@ def _attach_layer_loras(
         lora_alpha=lora_alpha, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, dtype=dtype,
     ))
     if pd is not None:
-        layer.mlp.down_proj = SlicedLoRALinear(
-            layer.mlp.down_proj, [(0, config.hidden_size, pd[0], pd[1])], fp32_eval=fp32_eval
+        layer.mlp.down_proj = _wrap_or_update(
+            layer.mlp.down_proj, [(0, config.hidden_size, pd[0], pd[1])]
         )
         n_attached += 1
 
@@ -332,11 +332,15 @@ class LoopedQwen3_5Model(Qwen3_5Model):
 
         self._loop_adapters_loaded = False
 
-    def load_loop_adapters(self) -> None:
-        """Load `ckpt_*.safetensors` and pre-fold all pass gates & LoRAs."""
-        if self._loop_adapters_loaded or self.loop_cfg.num_passes <= 1:
+    def load_loop_adapters(self, ckpt_override: Optional[str] = None) -> None:
+        """Load `ckpt_*.safetensors` and pre-fold all pass gates & LoRAs in-place."""
+        if self.loop_cfg.num_passes <= 1:
             return
-        ckpt_path = self.loop_cfg.ckpt_path
+        if self._loop_adapters_loaded and ckpt_override is None:
+            return
+        ckpt_path = ckpt_override or self.loop_cfg.ckpt_path
+        if ckpt_override:
+            self.loop_cfg.ckpt_path = ckpt_override
         if not ckpt_path:
             logger.warning(
                 "LoopedQwen3_5Model running with num_passes=%d but no VLLM_LOOPED_CKPT set; "
@@ -547,6 +551,11 @@ class LoopedQwen3_5ForCausalLM(Qwen3_5ForCausalLMBase):
                 if orig_name in loaded:
                     loaded.add(name)
         return loaded
+
+    def reload_loop_adapters(self, ckpt_path: str) -> str:
+        """Hot-swap LoopedQwen3.8 adapter weights in-place (~0.2s, CUDA-Graph safe)."""
+        self.model.load_loop_adapters(ckpt_override=ckpt_path)
+        return ckpt_path
 
 
 class LoopedQwen3_5ForConditionalGeneration(Qwen3_5ForConditionalGeneration):

@@ -44,10 +44,11 @@ def main() -> None:
     ap.add_argument("--hf-repo", default="sliderforthewin/loopedqwen-v3-staging")
     ap.add_argument("--ckpt-hf-prefix", default="v3_runs/stage1a_2k")
     ap.add_argument("--ckpt-name", default="ckpt_600")
-    ap.add_argument("--mode", choices=["stage1a-completion", "full-external"], default="stage1a-completion")
+    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep"], default="stage1a-completion")
     ap.add_argument("--passes", default="2,3,1")
     ap.add_argument("--cap-tokens", type=int, default=81920)
     ap.add_argument("--aime-trials", type=int, default=1)
+    ap.add_argument("--clamp-pass-idx", default="", help="Optional VLLM_LOOPED_CLAMP_PASS_IDX (e.g. '2' for T=5,6 Gate 0)")
     ap.add_argument("--max-mins", type=int, default=70)
     ap.add_argument("--hf-out-prefix", default="v3_runs/vllm_eval_stage1a_80k")
     ap.add_argument("--local-out", default="runs/v3_bugopt/vllm_eval_stage1a_80k")
@@ -165,17 +166,20 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
             if scp_to(host, port, rel, f"/workspace/loopedqwen/{rel}") != 0:
                 raise RuntimeError(f"[{args.label}] Failed scp of {rel}")
 
+        prev_remote = "/workspace/loopedqwen/runs/v3_bugopt/prev_eval"
         prev_p = Path(args.prev_dir)
         if prev_p.exists():
+            ssh_run(host, port, f"mkdir -p {prev_remote}", timeout_s=20)
             for jf in sorted(prev_p.glob("*_T*.jsonl")):
-                scp_to(host, port, str(jf), f"/workspace/loopedqwen/runs/v3_bugopt/vllm_eval_stage1a_600/{jf.name}")
+                scp_to(host, port, str(jf), f"{prev_remote}/{jf.name}")
 
         if local_out.exists():
             ssh_run(host, port, f"mkdir -p /workspace/loopedqwen/{args.local_out}", timeout_s=20)
-            for jf in sorted(local_out.glob("*_T*.jsonl")):
+            for jf in sorted(local_out.glob("*.jsonl")):
                 scp_to(host, port, str(jf), f"/workspace/loopedqwen/{args.local_out}/{jf.name}")
 
         max_secs = args.max_mins * 60
+        clamp_arg = f"--clamp-pass-idx {args.clamp_pass_idx}" if args.clamp_pass_idx else ""
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
@@ -243,7 +247,7 @@ mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
   --cap-tokens {args.cap_tokens} \\
   --aime-trials {args.aime_trials} \\
   --out-dir {args.local_out} \\
-  --prev-dir runs/v3_bugopt/vllm_eval_stage1a_600 \\
+  --prev-dir {prev_remote} {clamp_arg} \\
   --hf-repo {args.hf_repo} \\
   --hf-out-prefix {args.hf_out_prefix}
 """
