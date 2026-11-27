@@ -105,7 +105,9 @@ def main() -> None:
                             cand_host,
                             cand_port,
                             "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
-                            "python3 -c 'import torch; assert torch.cuda.is_available(); x = torch.ones(8, device=\"cuda\"); print(\"CUDA_OK\", torch.cuda.get_device_name(0))'",
+                            "python3 -c 'import subprocess, torch; drv=subprocess.check_output([\"nvidia-smi\",\"--query-gpu=driver_version\",\"--format=csv,noheader\"],text=True).strip(); "
+                            "assert int(drv.split(\".\")[0]) >= 580, f\"Driver {drv} < 580 (CUDA 13 required for vllm 0.34)\"; "
+                            "assert torch.cuda.is_available(); x = torch.ones(8, device=\"cuda\"); print(\"CUDA_OK\", drv, torch.cuda.get_device_name(0))'",
                             timeout_s=45,
                         ) == 0:
                             ok = True
@@ -142,7 +144,7 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 export UV_CACHE_DIR=/tmp/.uv_cache
 uv venv /opt/vllm --python 3.12 --clear
-uv pip install --python /opt/vllm/bin/python --torch-backend=auto "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
+uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
 
 REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
 rm -rf /workspace/loopedqwen
