@@ -64,13 +64,11 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Strictly HBM3/HBM3e >=94 GB GPUs (3.9-4.8 TB/s -> 4x faster & ~2.5x cheaper/token than GDDR7)
+    # Strictly 141-143 GB H200 HBM3e (4.8 TB/s -> fastest & cheapest per token, full 80k cap + max_num_seqs=36/48)
     candidates = [
         ("NVIDIA H200", "COMMUNITY"),
         ("NVIDIA H200 NVL", "SECURE"),
         ("NVIDIA H200", "SECURE"),
-        ("NVIDIA H100 NVL", "COMMUNITY"),
-        ("NVIDIA H100 NVL", "SECURE"),
     ]
 
     pod_id = ""
@@ -144,7 +142,7 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 export UV_CACHE_DIR=/tmp/.uv_cache
 uv venv /opt/vllm --python 3.12 --clear
-uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
+uv pip install --python /opt/vllm/bin/python --torch-backend=auto "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
 
 REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
 rm -rf /workspace/loopedqwen
