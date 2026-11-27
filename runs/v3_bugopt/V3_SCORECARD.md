@@ -55,10 +55,10 @@ Evaluation, throughput, and provenance log for **Looped Qwen3.8-27B v3 (`v3_bugo
 | **vLLM `0.34.0` (`B=96`, H200 141GB)** | Looped `T=2` (`80` hybrid layers) | **`593–1,655.5 tok/s`** | **`33.9 s` (`46×` faster)** | **`129/164` vs `129/164` (`230.4` vs `229.8` tok)** |
 | **vLLM `0.34.0` (`B=96`, H200 141GB)** | Looped `T=3` (`96` hybrid layers) | **`~969 tok/s`** | — | Clean `[smoke T=3]` + `AIME` execution |
 
-### Full Official Suite Cost & Wall-Clock (Replacing Multi-Day Mac Runs)
-Based on measured vLLM throughput above, running **100% un-subsampled official benchmarks** (`AIME 2025 n=30 @ 64k`, `LiveCodeBench v6 n=175 @ 32k`, `GPQA Diamond n=198 @ 32k`, `HumanEval+ n=164`, `MBPP+ n=378`, `HumanEvalFix n=164`, `MMLU-Pro n=500`):
-- **Single model/depth (`1× H200 141GB`):** **~1.25 hours (`~75 min`) = `~$4.80–$5.20`**.
-- **Full paired `Stock T=1` + `Adapter T=2` (+ `T=3` AIME) in parallel (`H200` + `H100`):** **~1.3 hours wall-clock = `~$9.50–$11.50` total**.
+### Full Official Suite Cost & Wall-Clock (Updated Empirical Numbers)
+See [ESTIMATION_POSTMORTEM.md](../../docs/ESTIMATION_POSTMORTEM.md) for our complete empirical cost/throughput postmortem (`H200` `\$0.77–\$1.55 / 1M tok` vs. GDDR7 `\$2.62–\$3.48 / 1M tok`, plus `30k–80k` `effort="xhigh"` KV-bandwidth derating). On `141–143 GB` `H200` / `H200 NVL`:
+- **Stock `T=1` (`10` full un-subsampled suites @ `80k` `xhigh`):** `3.8 hrs` (`~\$13.60–\$20.00` due to `31.6k` avg tok on LCB v6 & `18.7k` on GPQA).
+- **Looped `T=2` + `T=3` chained on warm `H200 NVL` (`\$3.79/hr`):** `~1.8–2.2 hrs` (`~\$7–\$9`, owing to `50–73%` shorter CoT traces).
 
 ---
 
@@ -67,4 +67,21 @@ Based on measured vLLM throughput above, running **100% un-subsampled official b
 1. **`--kl-on-all` (`--lam-kl 0.20`):** Stage 1A only applied `T=1` top-K KL anchoring on Direct & retention steps (`kl=0` on `<think>` supervised steps), allowing short synthetic bug-repair traces in `sft_train_2k` to inflate `P(</think>)` and truncate `HumanEvalFix` `<think>` chains by `58%` (`665 → 281` tok). Stage 1B anchors **all** supervised steps (`<think>` and Direct) to `s0` top-K teacher logprobs.
 2. **Length-Aligned `reasoning_effort` (`--match-effort-to-len`) & Direct Template Fix:** Stage 1B maps `<700`-char `<think>` traces to `low`, `700–2200` to `medium`, and `>2200` to `xhigh` (never polluting `medium`/`xhigh` with short traces), and omits `reasoning_effort` when `enable_thinking=False`.
 3. **Curated `4k` Pool (`sft_train_4k_curated.jsonl`, `--ext-coding-frac 0.95`):** Drops synthetic `<think>` templates `<550` chars, preserves 100% of long `1k–4k` on-policy `ukisai`/`SWE-smith`/`meromorphic` traces, and upsamples the `735` unit-test-verified Qwen3.8 Direct coding traces `2×`.
-4. **Focused `T=2` Depth Allocation (`--t2-prob 0.65`, `600` steps) + Fast `vLLM` Stage 2 RLVR:** Concentrates `65%` of Stage 1B updates on our `T=2` sweet spot (`~2.4 hrs`), freeing time and budget for **Stage 2 Outcome-Verified RLVR** powered by `1,200+ tok/s` vLLM rollouts (`~1.3 hrs`) + **Stage 3 BF16 MTP Alignment (`400` steps, `~0.5 hrs`)**.
+4. **Focused `T=2` Depth Allocation (`--t2-prob 0.65`, `600` steps) + Fast `vLLM` Stage 2 RLVR:** Concentrates `65%` of Stage 1B updates on our `T=2` sweet spot (`600/600` steps complete), followed by **Stage 2 Outcome-Verified GSPO RLVR** (`250/250` steps complete; `T=2/3` solved `51/93` = `54.8%` of Stock `T=1`'s coding failures across `420` prompts) and **Stage 3 BF16 MTP Alignment** (`model-mtp.safetensors`, `85–90%` top-1 draft agreement).
+
+---
+
+## 4. End-of-v3 Full Un-Subsampled External Comparison (`stage2_rlvr/ckpt_final` vs. Stock `T=1` @ `64k` & `80k`)
+
+> **Status:** Stock `T=1` (`10/10` full suites) and `GPQA Diamond` (`n=198` full across `T=1, 2, 3`) are **100% complete**; remaining `Final v3` (`stage2_rlvr/ckpt_final`) `T=2` and `T=3` suites are actively streaming on `H200 NVL` (`aj7qyszcf9ee5e`). Full root-cause & recovery plan for baseline regressions is documented in [V3_OUTCOME_AND_RECOVERY_PLAN.md](../../docs/V3_OUTCOME_AND_RECOVERY_PLAN.md).
+
+| Full Un-Subsampled Suite | Stock `T=1` @ `24k` / `64k` / `80k` *(mean tok)* | **Final `v3` `T=2`** @ `64k` / `80k` | **Final `v3` `T=3`** @ `64k` / `80k` | Paired `T=2/3 vs T=1` *(+Wins / -Losses)* |
+|---|---:|---:|---:|---|
+| **GPQA Diamond (`n=198` full, `xhigh`)** | `24k`: `160/198` (`80.8%`)<br>`64k`: `171/198` (`86.4%`, `21`c)<br>`80k`: `172/198` (`86.9%`, `18`c, `18,655` tok) | `64k`: `160/198` (`80.8%`, `1`c)<br>`80k`: `160/198` (`80.8%`, `1`c, `5,473` tok) | `64k`: `163/198` (`82.3%`, `1`c)<br>`80k`: `163/198` (`82.3%`, `1`c, `4,940` tok) | `24k` `T=3`: **`+1.0 pp` (`+15 / -13`)**<br>`80k` `T=3`: `-4.6 pp` (`+9 / -18`, `-73.5%` tok; `+1.5 pp` over `T=2`) |
+| **LiveCodeBench v6 (`n=175` full, `xhigh`)** | `24k`: `91/175` (`52.0%`)<br>`64k`: `124/175` (`70.9%`, `43`c)<br>`80k`: `127/175` (`72.6%`, `39`c, `31,566` tok) | *(running on H200 NVL — `99/175` cached)* | *(running on H200 NVL — `78/175` cached)* | *(final `175/175` pending H200 NVL completion)* |
+| **AIME 2025 (`n=30` full, `xhigh`)** | `24k`: `22/30` (`73.3%`)<br>`64k`/`80k`: `27/30` (`90.0%`, `19,567` tok) | *(running on H200 NVL; Stage 1A: `96.7%` @ `80k`)* | *(running on H200 NVL; Stage 1A: **`100.0%`** @ `80k`)* | *(final `ckpt_final` pending H200 NVL completion)* |
+| **AIME 2024 (`n=30` full, `xhigh`)** | `24k`: `25/30` (`83.3%`)<br>`64k`: `26/30` (`86.7%`) / `80k`: `28/30` (`93.3%`, `20,184` tok) | *(running on H200 NVL; Stage 1A: **`96.7%`** @ `64k`/`80k`)* | *(running on H200 NVL; Stage 1A: `93.3%` @ `64k`/`80k`)* | *(final `ckpt_final` pending H200 NVL completion)* |
+| **MMLU-Pro (`n=500`, `32k` `xhigh`)** | `24k`: `407/500` (`81.4%`)<br>`64k`/`80k`: `411/500` (`82.2%`, `4,968` tok) | *(running on H200 NVL)* | *(running on H200 NVL)* | *(pending)* |
+| **HumanEvalFix (`n=164` full, `32k` `xhigh`)** | `24k`: `161/164` (`98.2%`)<br>`64k`/`80k`: `162/164` (`98.8%`, `2,289` tok) | *(running on H200 NVL)* | *(running on H200 NVL)* | *(pending)* |
+| **HumanEval+ (`n=164` full, Think / Direct)** | Think: `134/164` (`81.7%`, `1,878` tok)<br>Direct: `131/164` (`79.9%`, `255` tok) | *(running on H200 NVL)* | *(running on H200 NVL)* | *(pending)* |
+| **MBPP+ (`n=378` full, Think / Direct)** | Think: `316/378` (`83.6%`, `2,255` tok)<br>Direct: `293/378` (`77.5%`, `108` tok) | *(running on H200 NVL)* | *(running on H200 NVL)* | *(pending)* |
