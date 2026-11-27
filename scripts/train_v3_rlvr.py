@@ -192,7 +192,7 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
         return rollout_file
 
     rng = random.Random(args.seed)
-    pool_rows = [json.loads(l) for l in Path(args.rlvr_pool).read_text().splitlines() if l.strip()]
+    pool_rows = [json.loads(l) for l in Path(args.rlvr_pool).read_text().split("\n") if l.strip()]
     rng.shuffle(pool_rows)
     n_bugfix = max(40, int(args.num_prompts * 0.25))
     bugfix_rows = build_bugfix_rlvr_items(n_bugfix, seed=args.seed)
@@ -442,7 +442,7 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
     if args.delta_chunk_size > 0:
         install_chunked_gated_delta_training(args.delta_chunk_size)
 
-    trajs = [json.loads(l) for l in rollout_file.read_text().splitlines() if l.strip()]
+    trajs = [json.loads(l) for l in rollout_file.read_text().split("\n") if l.strip()]
     trajs = [t for t in trajs if t["prompt_len"] < len(t["ids"]) - 4 and len(t["ids"]) <= args.seq_len]
     if not trajs:
         raise RuntimeError(f"No valid trajectories in {rollout_file}")
