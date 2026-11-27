@@ -64,14 +64,22 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Prioritize 141 GB H200 ($3.59/hr Community -> $5.29/hr Secure) / 180 GB B200
+    # Require >=94 GB VRAM when cap_tokens > 65536 so 80k cap is never downgraded to 64k!
     candidates = [
+        ("NVIDIA H200 NVL", "SECURE"),
         ("NVIDIA H200", "COMMUNITY"),
         ("NVIDIA H200", "SECURE"),
+        ("NVIDIA H100 NVL", "COMMUNITY"),
+        ("NVIDIA H100 NVL", "SECURE"),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "COMMUNITY"),
+        ("NVIDIA RTX PRO 6000 Blackwell Server Edition", "SECURE"),
         ("NVIDIA B200", "SECURE"),
-        ("NVIDIA H100 80GB HBM3", "COMMUNITY"),
-        ("NVIDIA H100 80GB HBM3", "SECURE"),
     ]
+    if args.cap_tokens <= 65536:
+        candidates.extend([
+            ("NVIDIA H100 80GB HBM3", "COMMUNITY"),
+            ("NVIDIA H100 80GB HBM3", "SECURE"),
+        ])
 
     pod_id = ""
     host = ""

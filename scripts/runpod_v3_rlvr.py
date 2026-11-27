@@ -41,6 +41,8 @@ def main() -> None:
     ap.add_argument("--group-size", type=int, default=6)
     ap.add_argument("--steps-rlvr", type=int, default=250)
     ap.add_argument("--steps-mtp", type=int, default=400)
+    ap.add_argument("--mtp-seq-len", type=int, default=1536)
+    ap.add_argument("--mtp-only", action="store_true", help="Run Stage 3 MTP directly from HF v3_runs/stage2_rlvr/ckpt_final")
     ap.add_argument("--memory-limit-gb", type=float, default=75.0)
     ap.add_argument("--max-hours", type=float, default=2.8)
     ap.add_argument("--local-out", default="runs/v3_bugopt")
@@ -113,6 +115,7 @@ def main() -> None:
             raise RuntimeError("No healthy MLX-CUDA GPU booted on RunPod")
 
         max_secs = int(args.max_hours * 3600)
+        mtp_only_flag = "1" if args.mtp_only else "0"
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
@@ -141,7 +144,8 @@ try:
                     api.upload_file(path_or_fileobj=str(p), path_in_repo=f'{{pfx}}/{{p.name}}', repo_id='{args.hf_repo}')
     lp = Path('/workspace/rlvr.log')
     if lp.exists():
-        api.upload_file(path_or_fileobj=str(lp), path_in_repo='v3_runs/stage2_rlvr/rlvr_pod.log', repo_id='{args.hf_repo}')
+        log_dest = 'v3_runs/drafter_final/mtp_pod.log' if '{mtp_only_flag}' == '1' else 'v3_runs/stage2_rlvr/rlvr_pod.log'
+        api.upload_file(path_or_fileobj=str(lp), path_in_repo=log_dest, repo_id='{args.hf_repo}')
 except Exception as e:
     print('upload warn:', e)
 key = os.environ.get('RUNPOD_API_KEY', '')
@@ -168,20 +172,21 @@ git clone --branch feat/v3-bugopt --single-branch "$REPO_URL" /workspace/loopedq
 cd /workspace/loopedqwen
 bash scripts/runpod_v3_setup.sh
 
-# Install isolated /opt/vllm venv for 1,200+ tok/s RLVR rollout generation
-export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
-if ! command -v uv >/dev/null 2>&1; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$PATH"
-fi
-export UV_CACHE_DIR=/tmp/.uv_cache
-uv venv /opt/vllm --python 3.12 --clear
-uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
-uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
-export PYTHONPATH="/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${{PYTHONPATH:-}}"
+if [ "{mtp_only_flag}" != "1" ]; then
+  # Install isolated /opt/vllm venv for 1,200+ tok/s RLVR rollout generation
+  export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+  if ! command -v uv >/dev/null 2>&1; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+  export UV_CACHE_DIR=/tmp/.uv_cache
+  uv venv /opt/vllm --python 3.12 --clear
+  uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
+  uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
+  export PYTHONPATH="/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${{PYTHONPATH:-}}"
 
-echo "=== Downloading Qwen/Qwen3.8-27B + Stage 1B ckpt + RLVR pool ==="
-python3 -c "
+  echo "=== Downloading Qwen/Qwen3.8-27B + Stage 1B ckpt + RLVR pool ==="
+  python3 -c "
 from huggingface_hub import snapshot_download, hf_hub_download
 snapshot_download('Qwen/Qwen3.8-27B')
 for fname in ['rlvr_pool.jsonl', 'sft_train_2k.jsonl', 'gsm8k_train.parquet']:
@@ -189,28 +194,41 @@ for fname in ['rlvr_pool.jsonl', 'sft_train_2k.jsonl', 'gsm8k_train.parquet']:
 for ext in ('.safetensors', '.json'):
     hf_hub_download(repo_id='{args.hf_repo}', filename='{args.stage1b_ckpt}' + ext, local_dir='runs/v3_bugopt/stage1b_dl')
 "
-mv data/v3_bugopt/v3_data/* data/v3_bugopt/
-cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
-mkdir -p runs/v3_bugopt/stage1b_4k
-mv runs/v3_bugopt/stage1b_dl/v3_runs/stage1b_4k/* runs/v3_bugopt/stage1b_4k/
+  mv data/v3_bugopt/v3_data/* data/v3_bugopt/
+  cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
+  mkdir -p runs/v3_bugopt/stage1b_4k
+  mv runs/v3_bugopt/stage1b_dl/v3_runs/stage1b_4k/* runs/v3_bugopt/stage1b_4k/
 
-CKPT_1B="runs/v3_bugopt/stage1b_4k/$(basename {args.stage1b_ckpt}).safetensors"
-echo "================ STAGE 2: vLLM-Accelerated Outcome-Verified RLVR ({args.steps_rlvr} steps) ================"
-python3 -u scripts/train_v3_rlvr.py \\
-  --phase all \\
-  --vllm-python /opt/vllm/bin/python \\
-  --model Qwen/Qwen3.8-27B \\
-  --resume "$CKPT_1B" \\
-  --mtp-weights runs/v2_coder/model-mtp.safetensors \\
-  --rlvr-pool data/v3_bugopt/rlvr_pool.jsonl \\
-  --num-prompts {args.num_prompts} \\
-  --group-size {args.group_size} \\
-  --steps {args.steps_rlvr} \\
-  --memory-limit-gb {args.memory_limit_gb} \\
-  --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_repo} v3_runs/stage2_rlvr" \\
-  --out runs/v3_bugopt/stage2_rlvr
+  CKPT_1B="runs/v3_bugopt/stage1b_4k/$(basename {args.stage1b_ckpt}).safetensors"
+  echo "================ STAGE 2: vLLM-Accelerated Outcome-Verified RLVR ({args.steps_rlvr} steps) ================"
+  python3 -u scripts/train_v3_rlvr.py \\
+    --phase all \\
+    --vllm-python /opt/vllm/bin/python \\
+    --model Qwen/Qwen3.8-27B \\
+    --resume "$CKPT_1B" \\
+    --mtp-weights runs/v2_coder/model-mtp.safetensors \\
+    --rlvr-pool data/v3_bugopt/rlvr_pool.jsonl \\
+    --num-prompts {args.num_prompts} \\
+    --group-size {args.group_size} \\
+    --steps {args.steps_rlvr} \\
+    --memory-limit-gb {args.memory_limit_gb} \\
+    --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_repo} v3_runs/stage2_rlvr" \\
+    --out runs/v3_bugopt/stage2_rlvr
 
-python3 scripts/sync_ckpt_hf.py runs/v3_bugopt/stage2_rlvr/ckpt_final.safetensors {args.hf_repo} v3_runs/stage2_rlvr
+  python3 scripts/sync_ckpt_hf.py runs/v3_bugopt/stage2_rlvr/ckpt_final.safetensors {args.hf_repo} v3_runs/stage2_rlvr
+else
+  echo "=== Downloading Qwen/Qwen3.8-27B + Stage 2 ckpt_final + sft_train_2k ==="
+  python3 -c "
+from huggingface_hub import snapshot_download, hf_hub_download
+snapshot_download('Qwen/Qwen3.8-27B')
+hf_hub_download(repo_id='{args.hf_repo}', filename='v3_data/sft_train_2k.jsonl', local_dir='data/v3_bugopt')
+for ext in ('.safetensors', '.json'):
+    hf_hub_download(repo_id='{args.hf_repo}', filename='v3_runs/stage2_rlvr/ckpt_final' + ext, local_dir='runs/v3_bugopt/stage2_dl')
+"
+  mv data/v3_bugopt/v3_data/* data/v3_bugopt/
+  mkdir -p runs/v3_bugopt/stage2_rlvr
+  mv runs/v3_bugopt/stage2_dl/v3_runs/stage2_rlvr/* runs/v3_bugopt/stage2_rlvr/
+fi
 
 echo "================ STAGE 3: Final BF16 MTP Drafter Alignment ({args.steps_mtp} steps) ================"
 python3 -u train_drafter.py \\
@@ -218,6 +236,7 @@ python3 -u train_drafter.py \\
   --checkpoint runs/v3_bugopt/stage2_rlvr/ckpt_final.safetensors \\
   --mtp-weights runs/v2_coder/model-mtp.safetensors \\
   --code-data data/v3_bugopt/sft_train_2k.jsonl \\
+  --seq-len {args.mtp_seq_len} \\
   --mode mtp --depth 2 --steps {args.steps_mtp} \\
   --out runs/v3_bugopt/drafter_final
 

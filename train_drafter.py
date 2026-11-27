@@ -162,6 +162,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     mx.random.seed(args.seed)
+    if hasattr(mx, "set_cache_limit"):
+        mx.set_cache_limit(8 * 1024**3)
 
     from mlx_lm import load
 
@@ -258,6 +260,7 @@ def main():
                 ref_idx, ref_lp = extract_topk_teacher(t_logits[:, 1:-1, :], k=args.kl_topk)
                 del t_logits, t_hid
                 mx.eval(h_in, ref_idx, ref_lp)
+                mx.clear_cache()
 
                 (loss, (_, _, agree)), grads = loss_and_grad(
                     mtp, h_in, tok_in, tgt_tok, ref_idx, ref_lp
@@ -266,7 +269,9 @@ def main():
                 for k, g in tree_flatten(grads):
                     if k in accum:
                         accum[k] = accum[k] + g * inv
+                del grads, h_in, ref_idx, ref_lp
                 mx.eval(loss, agree, *accum.values())
+                mx.clear_cache()
                 losses.append(float(loss.item()))
                 agrees.append(float(agree.item()))
 
@@ -302,6 +307,8 @@ def main():
                 f"draft_top1_agree={sum(agrees)/max(1,len(agrees)):.3f} {time.time()-t0:.1f}s",
                 flush=True,
             )
+            if (step + 1) % 200 == 0:
+                export_merged_mtp_safetensors(mtp, out_dir / "model-mtp.safetensors")
 
         dst_mtp = out_dir / "model-mtp.safetensors"
         n_saved = export_merged_mtp_safetensors(mtp, dst_mtp)

@@ -321,6 +321,11 @@ def run_worker_depth(
     if vram_gb >= 130.0:
         max_num_seqs = 24 if T >= 4 else (36 if T == 3 else 48)
         gpu_mem_util = 0.97
+    elif vram_gb >= 90.0:
+        # 94-96 GB GPUs (H100 NVL / RTX PRO 6000 Blackwell) have ~36 GiB (~400k-590k tok)
+        # of pure BF16 KV cache after 55 GiB weights+CUDA graphs -> full 81,920 cap!
+        max_num_seqs = 14 if T >= 4 else (20 if T == 3 else 24)
+        gpu_mem_util = 0.97
     elif vram_gb >= 75.0:
         # 80 GB fallback: cap context to 67,584 and concurrency to 6
         max_model_len = min(max_model_len, 68608)
