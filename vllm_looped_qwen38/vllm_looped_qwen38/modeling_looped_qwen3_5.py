@@ -18,8 +18,11 @@ Key properties:
 
 Configuration (either in `config.json` under `"looped_qwen"` / `--hf-overrides`
 OR via environment variables):
-  * `VLLM_LOOPED_CKPT`       — path to `ckpt_*.safetensors` (sibling `.json` auto-read)
-  * `VLLM_LOOPED_NUM_PASSES` — integer T >= 1 (overrides config `num_passes`)
+  * `VLLM_LOOPED_CKPT`          — path to `ckpt_*.safetensors` (sibling `.json` auto-read)
+  * `VLLM_LOOPED_NUM_PASSES`    — integer T >= 1 (default: `3`)
+  * `VLLM_LOOPED_CD_OMEGA`      — LoopCD-Hidden extrapolation weight (default: `0.15` for `T >= 3`, `0.0` for `T < 3`)
+  * `VLLM_LOOPED_CD_REF`        — `"prev"` (`m_{T-2}`, default) or `"first"` (`m_0`)
+  * `VLLM_LOOPED_CD_RMS_MATCH`  — `"1"` (default) or `"0"`
 """
 from __future__ import annotations
 
@@ -61,7 +64,7 @@ logger = init_logger(__name__)
 @dataclass
 class LoopedRuntimeConfig:
     ckpt_path: Optional[str] = None
-    num_passes: int = 2
+    num_passes: int = 3
     core_start: int = 24
     core_end: int = 40
     mode: str = "gated_workspace"
@@ -74,7 +77,7 @@ class LoopedRuntimeConfig:
     coda_lora_layers: int = 12
     per_pass_conditioning: bool = True
     fp32_lora_eval: bool = False
-    loop_cd_omega: float = 0.0
+    loop_cd_omega: float = 0.15
     loop_cd_ref: str = "prev"        # "prev" (m_{T-2}) | "first" (m_0)
     loop_cd_rms_match: bool = True
 
@@ -99,10 +102,24 @@ def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
     lc = dict(meta.get("loop_config", meta))
     lc.update({k: v for k, v in raw.items() if k != "ckpt_path"})
 
-    env_t = os.environ.get("VLLM_LOOPED_NUM_PASSES")
-    num_passes = int(env_t) if env_t else int(lc.get("num_passes", 2))
+    env_t = os.environ.get("VLLM_LOOPED_NUM_PASSES", "").strip()
+    if env_t:
+        num_passes = int(env_t)
+    elif "num_passes" in raw:
+        num_passes = int(raw["num_passes"])
+    else:
+        num_passes = 3
+
     env_omega = os.environ.get("VLLM_LOOPED_CD_OMEGA", "").strip()
-    cd_omega = float(env_omega) if env_omega else float(lc.get("loop_cd_omega", 0.0))
+    if env_omega:
+        cd_omega = float(env_omega)
+    elif "loop_cd_omega" in raw:
+        cd_omega = float(raw["loop_cd_omega"])
+    elif "loop_cd_omega" in meta.get("loop_config", meta):
+        cd_omega = float(lc["loop_cd_omega"])
+    else:
+        cd_omega = 0.15 if num_passes >= 3 else 0.0
+
     cd_ref = os.environ.get("VLLM_LOOPED_CD_REF", "").strip() or str(lc.get("loop_cd_ref", "prev"))
     env_rms = os.environ.get("VLLM_LOOPED_CD_RMS_MATCH", "").strip()
     cd_rms = (env_rms not in ("0", "false", "False")) if env_rms else bool(lc.get("loop_cd_rms_match", True))
