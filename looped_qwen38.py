@@ -52,7 +52,7 @@ def _linear_dims(mod: nn.Module) -> Tuple[int, int]:
     out_dims = int(mod.weight.shape[0])
     bits = getattr(mod, "bits", None)
     if bits is not None:
-        in_dims = int(mod.weight.shape[1]) * (32 // int(bits))
+        in_dims = (int(mod.weight.shape[1]) * 32) // int(bits)
     else:
         in_dims = int(mod.weight.shape[1])
     return in_dims, out_dims

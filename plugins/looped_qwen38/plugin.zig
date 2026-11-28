@@ -26,7 +26,7 @@ const compiled = kit.bases.blocks.compiled;
 pub const config = @import("config.zig");
 const mtp = @import("mtp.zig");
 
-pub const version = "0.3.1";
+pub const version = "0.3.2";
 
 pub const plugin = kit.sdk.Plugin{
     .name = "looped_qwen38",
@@ -1195,7 +1195,9 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
         const pz = try bufPrintZ(&pbuf, "{s}/loop_adapter.safetensors", .{ctx.model_dir.slice()});
         r.extra_map = mlx.mlx_map_string_to_array_new();
         r.extra_meta = mlx.mlx_map_string_to_string_new();
-        if (mlx.mlx_load_safetensors(&r.extra_map, &r.extra_meta, pz.ptr, s) != 0) return error.MissingWeight;
+        const cpu_s = mlx.mlx_default_cpu_stream_new();
+        defer _ = mlx.mlx_stream_free(cpu_s);
+        if (mlx.mlx_load_safetensors(&r.extra_map, &r.extra_meta, pz.ptr, cpu_s) != 0) return error.MissingWeight;
     }
 
     const act: ops.Dtype = .bfloat16;
@@ -1435,7 +1437,7 @@ pub fn trunkWeight(mp: *anyopaque, which: abi.TrunkWeight, out: *quant_abi.Weigh
 fn headLoad(mp: *anyopaque, ctx: *const abi.LoadCtx) callconv(.c) Verdict {
     const m: *Loaded = @ptrCast(@alignCast(mp));
     if (m.head != null) return .ok;
-    m.head = mtp.load(config.of(ctx.parsed), &m.base.weights.embed.table, ctx.model_dir.slice(), .{ .ctx = ctx.stream.ctx }) catch |e| {
+    m.head = mtp.load(config.of(ctx.parsed), &m.base.weights.embed.table, ctx.dir, ctx.model_dir.slice(), .{ .ctx = ctx.stream.ctx }) catch |e| {
         return Verdict.named(.failed, @errorName(e));
     };
     return .ok;
@@ -1590,6 +1592,24 @@ pub fn conformanceFixture(a: std.mem.Allocator) !kit.sdk.fixture.Fixture {
     try put(a, &tensors, &seed, "coda.0.self_attn.o_proj.lora_a", &.{ rank, heads * hd }, 0.05);
     try put(a, &tensors, &seed, "coda.0.self_attn.o_proj.lora_b", &.{ h, rank }, 0.05);
 
+    // Sidecar MTP fixture (`model-mtp.safetensors`) to conformance-test `headLoad`, `headForward`, and `headForwardLanes` on GPU stream!
+    var mtp_tensors: std.ArrayList(fx.Tensor) = .empty;
+    try put(a, &mtp_tensors, &seed, "mtp.fc.weight", &.{ h, 2 * h }, 0.05);
+    try mtp_tensors.append(a, .{ .name = "mtp.pre_fc_norm_embedding.weight", .shape = &.{h}, .data = ones });
+    try mtp_tensors.append(a, .{ .name = "mtp.pre_fc_norm_hidden.weight", .shape = &.{h}, .data = ones });
+    try mtp_tensors.append(a, .{ .name = "mtp.norm.weight", .shape = &.{h}, .data = ones });
+    try mtp_tensors.append(a, .{ .name = "mtp.layers.0.input_layernorm.weight", .shape = &.{h}, .data = ones });
+    try mtp_tensors.append(a, .{ .name = "mtp.layers.0.post_attention_layernorm.weight", .shape = &.{h}, .data = ones });
+    try mtp_tensors.append(a, .{ .name = "mtp.layers.0.self_attn.q_norm.weight", .shape = &.{hd}, .data = ones[0..hd] });
+    try mtp_tensors.append(a, .{ .name = "mtp.layers.0.self_attn.k_norm.weight", .shape = &.{hd}, .data = ones[0..hd] });
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.self_attn.q_proj.weight", &.{ 2 * heads * hd, h }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.self_attn.k_proj.weight", &.{ kv_heads * hd, h }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.self_attn.v_proj.weight", &.{ kv_heads * hd, h }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.self_attn.o_proj.weight", &.{ h, heads * hd }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.mlp.gate_proj.weight", &.{ inter, h }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.mlp.up_proj.weight", &.{ inter, h }, 0.1);
+    try put(a, &mtp_tensors, &seed, "mtp.layers.0.mlp.down_proj.weight", &.{ h, inter }, 0.1);
+
     const specials = [_]kit.sdk.byte_tokenizer.Special{
         .{ .id = 256, .content = "<|end|>" },  .{ .id = 257, .content = "<|system|>" },
         .{ .id = 258, .content = "<|user|>" }, .{ .id = 259, .content = "<|assistant|>" },
@@ -1602,7 +1622,7 @@ pub fn conformanceFixture(a: std.mem.Allocator) !kit.sdk.fixture.Fixture {
         \\ "full_attention_interval":4,"linear_num_key_heads":1,"linear_num_value_heads":2,"linear_key_head_dim":32,
         \\ "linear_value_head_dim":32,"linear_conv_kernel_dim":4,"max_position_embeddings":4096,"hidden_act":"silu",
         \\ "rope_parameters":{"rope_type":"default","rope_theta":10000000,"partial_rotary_factor":0.25}},
-        \\ "looped_qwen":{"core_start":1,"core_end":3,"num_passes":2,"lora_alpha":32.0,"coda_lora_layers":1,"mtp_pre_norm":false,"loop_cd_omega":0.15}}
+        \\ "looped_qwen":{"core_start":1,"core_end":3,"num_passes":2,"lora_alpha":32.0,"coda_lora_layers":1,"mtp_pre_norm":true,"loop_cd_omega":0.15}}
         },
         .{ .name = "generation_config.json", .bytes = "{\"temperature\":0.6}" },
         .{ .name = "tokenizer.json", .bytes = try kit.sdk.byte_tokenizer.json(a, &specials) },
@@ -1610,6 +1630,7 @@ pub fn conformanceFixture(a: std.mem.Allocator) !kit.sdk.fixture.Fixture {
         \\{"eos_token":"<|end|>","chat_template":"{% for m in messages %}<|{{ m.role }}|>{{ m.content }}<|end|>{% endfor %}{% if add_generation_prompt %}<|assistant|>{% endif %}"}
         },
         .{ .name = "model.safetensors", .bytes = try fx.safetensors(a, tensors.items) },
+        .{ .name = "model-mtp.safetensors", .bytes = try fx.safetensors(a, mtp_tensors.items) },
     }) };
 }
 

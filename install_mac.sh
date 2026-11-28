@@ -291,21 +291,42 @@ fi
 # ==============================================================================
 mkdir -p "$HOME/.mlx-serve"
 
+has_plugin_cli() {
+  local bin="$1"
+  local lib_dir="${2:-}"
+  [[ -n "$bin" && -x "$bin" ]] || return 1
+  local out=""
+  if [[ -n "$lib_dir" ]]; then
+    out="$(DYLD_LIBRARY_PATH="$lib_dir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" "$bin" plugin --help 2>&1 || true)"
+  else
+    out="$("$bin" plugin --help 2>&1 || true)"
+  fi
+  [[ "$out" == *"plugin install"* ]]
+}
+
 find_compatible_mlx_serve() {
-  local cand
+  local cand brew_prefix=""
+  if command -v brew >/dev/null 2>&1; then
+    brew_prefix="$(brew --prefix 2>/dev/null || true)"
+  fi
   for cand in \
     "$(command -v mlx-serve || true)" \
+    "${brew_prefix:+$brew_prefix/bin/mlx-serve}" \
     "/opt/homebrew/bin/mlx-serve" \
     "/usr/local/bin/mlx-serve" \
-    "/Applications/MLX-Serve.app/Contents/MacOS/mlx-serve" \
-    "$INSTALL_ROOT/mlx-serve/mlx-serve"; do
-    if [[ -n "$cand" && -x "$cand" ]]; then
-      if "$cand" plugin --help >/dev/null 2>&1; then
-        echo "$cand"
-        return 0
-      fi
+    "/Applications/MLX-Serve.app/Contents/MacOS/mlx-serve"; do
+    if has_plugin_cli "$cand"; then
+      echo "$cand"
+      return 0
     fi
   done
+  local local_srv="$INSTALL_ROOT/mlx-serve/mlx-serve"
+  local local_lib="$INSTALL_ROOT/mlx-serve"
+  [[ -d "$INSTALL_ROOT/mlx-serve/lib" ]] && local_lib="$INSTALL_ROOT/mlx-serve/lib"
+  if has_plugin_cli "$local_srv" "$local_lib"; then
+    echo "$local_srv"
+    return 0
+  fi
   return 1
 }
 
@@ -326,14 +347,14 @@ elif command -v brew >/dev/null 2>&1; then
   brew trust ddalcu/mlx-serve 2>/dev/null || true
   if brew list --formula mlx-serve >/dev/null 2>&1; then
     brew update --auto-update >/dev/null 2>&1 || true
-    brew upgrade ddalcu/mlx-serve/mlx-serve || brew upgrade mlx-serve || true
+    brew upgrade --formula ddalcu/mlx-serve/mlx-serve || brew upgrade --formula mlx-serve || true
   else
-    brew install ddalcu/mlx-serve/mlx-serve
+    brew install --formula ddalcu/mlx-serve/mlx-serve
   fi
   MLX_SERVE_BIN="$(command -v mlx-serve || echo /opt/homebrew/bin/mlx-serve)"
 fi
 
-if [[ -z "$MLX_SERVE_BIN" ]] || ! "$MLX_SERVE_BIN" plugin --help >/dev/null 2>&1; then
+if ! has_plugin_cli "$MLX_SERVE_BIN" "$MLX_SERVE_LIB_DIR"; then
   echo "==> [1/4] Downloading standalone mlx-serve v${MLX_SERVE_VERSION} (macOS arm64)..."
   TMP_SRV="$(mktemp -t mlx_serve_bin.XXXXXX.tar.gz)"
   TMP_SRV_DIR="$(mktemp -d -t mlx_serve_extract.XXXXXX)"
@@ -407,7 +428,7 @@ p.write_text(json.dumps(data, indent=2) + "\n")
 PY
 
 run_mlx_serve plugin install "$DYLIB_SRC" --yes
-run_mlx_serve plugin check "$HOME/.mlx-serve/plugins/liblooped_qwen38.dylib"
+run_mlx_serve plugin check "$DYLIB_SRC"
 
 # 3. Reuse existing Qwen3.8-27B OR pull via `mlx-serve pull` (zero pip needed!), then export zero-copy pack
 if [[ "$SKIP_MODELS" == "0" ]]; then
@@ -444,7 +465,7 @@ if [[ "$SKIP_MODELS" == "0" ]]; then
     EXPORT_ARGS+=(--mtp "$CACHED_MTP")
   fi
   "$SYS_PY" "$EXPORT_SCRIPT" "${EXPORT_ARGS[@]}"
-  run_mlx_serve plugin check "$HOME/.mlx-serve/plugins/liblooped_qwen38.dylib" --model "$PACK_OUT"
+  run_mlx_serve plugin check "$DYLIB_SRC" --model "$PACK_OUT"
 else
   echo "==> [3/4] Skipping model download (--skip-models)."
 fi

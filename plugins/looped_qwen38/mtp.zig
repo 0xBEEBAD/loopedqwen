@@ -195,18 +195,20 @@ fn loadProj(map: mlx.mlx_map_string_to_array, base: []const u8, in_dim: u32, s: 
     return .{ .w = copy };
 }
 
-pub fn load(c: *const config.Config, embed: *const Linear, model_dir: []const u8, s: mlx.mlx_stream) !Head {
+pub fn load(c: *const config.Config, embed: *const Linear, dir: *const abi.PackDir, model_dir: []const u8, s: mlx.mlx_stream) !Head {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var arr_map = mlx.mlx_map_string_to_array_new();
     defer _ = mlx.mlx_map_string_to_array_free(arr_map);
     var meta_map = mlx.mlx_map_string_to_string_new();
     defer _ = mlx.mlx_map_string_to_string_free(meta_map);
+    const cpu_s = mlx.mlx_default_cpu_stream_new();
+    defer _ = mlx.mlx_stream_free(cpu_s);
 
     var loaded = false;
     inline for (.{ "model-mtp.safetensors", "mtp/weights.safetensors" }) |rel| {
-        if (!loaded) {
+        if (!loaded and dir.has(rel)) {
             const pz = try bufPrintZ(&path_buf, "{s}/{s}", .{ model_dir, rel });
-            if (mlx.mlx_load_safetensors(&arr_map, &meta_map, pz.ptr, s) == 0) {
+            if (mlx.mlx_load_safetensors(&arr_map, &meta_map, pz.ptr, cpu_s) == 0) {
                 loaded = true;
             }
         }
