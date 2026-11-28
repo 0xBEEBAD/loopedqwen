@@ -44,8 +44,9 @@ def main() -> None:
     ap.add_argument("--hf-repo", default="sliderforthewin/loopedqwen-v3-staging")
     ap.add_argument("--ckpt-hf-prefix", default="v3_runs/stage1a_2k")
     ap.add_argument("--ckpt-name", default="ckpt_600")
-    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep"], default="stage1a-completion")
+    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep", "loopcd-sweep"], default="stage1a-completion")
     ap.add_argument("--passes", default="2,3,1")
+    ap.add_argument("--cd-specs", default="", help="Optional LoopCD specs 'TAG:T:OMEGA:REF:RMS'")
     ap.add_argument("--cap-tokens", type=int, default=81920)
     ap.add_argument("--aime-trials", type=int, default=1)
     ap.add_argument("--clamp-pass-idx", default="", help="Optional VLLM_LOOPED_CLAMP_PASS_IDX (e.g. '2' for T=5,6 Gate 0)")
@@ -156,8 +157,9 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
         if ssh_run(host, port, prep_cmd, timeout_s=600) != 0:
             raise RuntimeError(f"[{args.label}] Failed uv vllm setup on {pod_id}")
 
-        # Upload updated scripts + benchmark data + existing 24k JSONLs so we never wait on git push alone
+        # Upload updated scripts + plugin + benchmark data so we never wait on git push alone
         files_to_scp = [
+            "vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen3_5.py",
             "scripts/eval_public_coding.py",
             "scripts/vllm_eval_uncapped.py",
             "data/aime.parquet",
@@ -170,6 +172,13 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
         for rel in files_to_scp:
             if scp_to(host, port, rel, f"/workspace/loopedqwen/{rel}") != 0:
                 raise RuntimeError(f"[{args.label}] Failed scp of {rel}")
+        if ssh_run(
+            host,
+            port,
+            "export UV_CACHE_DIR=/tmp/.uv_cache && $HOME/.local/bin/uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38 || /usr/local/bin/uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38",
+            timeout_s=60,
+        ) != 0:
+            raise RuntimeError(f"[{args.label}] Failed reinstalling updated vllm_looped_qwen38")
 
         prev_remote = "/workspace/loopedqwen/runs/v3_bugopt/prev_eval"
         prev_p = Path(args.prev_dir)
@@ -185,6 +194,7 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
 
         max_secs = args.max_mins * 60
         clamp_arg = f"--clamp-pass-idx {args.clamp_pass_idx}" if args.clamp_pass_idx else ""
+        cd_arg = f"--cd-specs {args.cd_specs}" if args.cd_specs else ""
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
@@ -248,7 +258,7 @@ mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
   --model Qwen/Qwen3.8-27B \\
   --ckpt runs/v3_bugopt/eval_ckpt/{args.ckpt_name}.safetensors \\
   --mode {args.mode} \\
-  --passes {args.passes} \\
+  --passes {args.passes} {cd_arg} \\
   --cap-tokens {args.cap_tokens} \\
   --aime-trials {args.aime_trials} \\
   --out-dir {args.local_out} \\
@@ -279,7 +289,7 @@ mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
                     host,
                     port,
                     "if [ -f /workspace/vllm_uncapped.rc ]; then echo DONE:$(cat /workspace/vllm_uncapped.rc); fi; "
-                    "grep -E '(>>>|<<<|\\[RESULT|\\[queue|\\[smoke|\\[stream)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
+                    "grep -E '(>>>|<<<|\\[RESULT|\\[queue|\\[smoke|\\[stream|\\[LoopCD)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
                 )
             except Exception as exc:
                 print(f"[poll {(time.time()-t0)/60:.1f}m] [{args.label}] SSH transient ({exc})", flush=True)

@@ -108,14 +108,14 @@ def load_suites_for_mode(mode: str, cache_dir: Path, cap_tokens: int = 81920, ai
             },
         }
 
-    if mode == "full-external":
+    if mode in ("full-external", "loopcd-sweep"):
         he_items = pq.read_table(str(ROOT / "data/public_benchmarks/test-00000-of-00001-5973903632b82d40.parquet")).to_pylist()
-        mbpp_items = [json.loads(l) for l in (ROOT / "data/public_benchmarks/mbpp_plus.jsonl").read_text().splitlines() if l.strip()]
-        lcb_all = [json.loads(l) for l in (ROOT / "data/public_benchmarks/test6.jsonl").read_text().splitlines() if l.strip()]
+        mbpp_items = [json.loads(l) for l in (ROOT / "data/public_benchmarks/mbpp_plus.jsonl").read_text().split("\n") if l.strip()]
+        lcb_all = [json.loads(l) for l in (ROOT / "data/public_benchmarks/test6.jsonl").read_text().split("\n") if l.strip()]
         aime_all = pq.read_table(str(ROOT / "data/aime.parquet")).to_pylist()
         aime24 = ([r for r in aime_all if "2024_AIME" in str(r.get("url", ""))] or aime_all[-30:]) * aime_trials
-        aime25 = [json.loads(l) for l in (ROOT / "data/public_benchmarks/aime_2025.jsonl").read_text().splitlines() if l.strip()] * aime_trials
-        gpqa_all = [json.loads(l) for l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().splitlines() if l.strip()]
+        aime25 = [json.loads(l) for l in (ROOT / "data/public_benchmarks/aime_2025.jsonl").read_text().split("\n") if l.strip()] * aime_trials
+        gpqa_all = [json.loads(l) for l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().split("\n") if l.strip()]
 
         hefix_pq = download_parquet_cached(
             "https://huggingface.co/api/datasets/bigcode/humanevalpack/parquet/python/test/0.parquet",
@@ -138,6 +138,38 @@ def load_suites_for_mode(mode: str, cache_dir: Path, cap_tokens: int = 81920, ai
             rng_m.shuffle(rc)
             mmlu_500.extend(rc[:36])
         mmlu_500 = mmlu_500[:500]
+
+        if mode == "loopcd-sweep":
+            return {
+                "humaneval_plus_direct": {
+                    "items": he_items, "thinking": False, "effort": None,
+                    "max_tokens": 2048, "temp": 0.0, "top_p": 1.0, "top_k": -1, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "humanevalfix_think": {
+                    "items": hefix_items, "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "mmlu_pro_500": {
+                    "items": mmlu_500[:150], "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "gpqa_diamond_full": {
+                    "items": gpqa_all[:80], "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "livecodebench_v6_full": {
+                    "items": lcb_all[:60], "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "aime_2024_official": {
+                    "items": aime24, "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+                "aime_2025_official": {
+                    "items": aime25, "thinking": True, "effort": "xhigh",
+                    "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20, "depths": (1, 2, 3, 4), "reuse_prev": False,
+                },
+            }
 
         return {
             "humaneval_plus_direct": {
@@ -221,6 +253,7 @@ def load_cached_or_prev(
     *,
     reuse_prev_stops: bool,
     reuse_t1_completed: bool,
+    tag: str = "",
 ) -> Dict[int, dict]:
     done: Dict[int, dict] = {}
 
@@ -263,7 +296,8 @@ def load_cached_or_prev(
                     }
 
     # 3. Resume any crash-safe per-rollout streamed items from .stream.jsonl
-    sp = out_dir / f"{sname}_T{T}.stream.jsonl"
+    eff_tag = tag or f"T{T}"
+    sp = out_dir / f"{sname}_{eff_tag}.stream.jsonl"
     if sp.exists():
         for line in sp.read_text().split("\n"):
             if not line.strip():
@@ -290,6 +324,7 @@ def run_worker_depth(
     cache_dir: Path,
     hf_repo: str = "",
     hf_out_prefix: str = "v3_runs/vllm_eval_stage1a_80k",
+    tag: str = "",
 ) -> None:
     import torch
     from transformers import AutoTokenizer
@@ -317,9 +352,12 @@ def run_worker_depth(
     assert "LoopedQwen3_5ForCausalLM" in archs, f"Plugin missing: {list(archs)[:10]}"
 
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-    max_model_len = max(cap_tokens + 4096, 69632)
+    max_model_len = max(cap_tokens + 4096, 32768 if cap_tokens <= 32768 else 69632)
     if vram_gb >= 130.0:
-        max_num_seqs = 24 if T >= 4 else (36 if T == 3 else 48)
+        if cap_tokens <= 32768:
+            max_num_seqs = 32 if T >= 4 else (48 if T == 3 else 64)
+        else:
+            max_num_seqs = 24 if T >= 4 else (36 if T == 3 else 48)
         gpu_mem_util = 0.97
     elif vram_gb >= 90.0:
         # 94-96 GB GPUs (H100 NVL / RTX PRO 6000 Blackwell) have ~36 GiB (~400k-590k tok)
@@ -344,9 +382,17 @@ def run_worker_depth(
     tok = AutoTokenizer.from_pretrained(model_id)
     # Note: for T=1 with unmodified stock baseline, LoopedQwen3_5ForCausalLM with T=1 is
     # mathematically & bit-for-bit identical to stock Qwen3_5ForCausalLM (verified 100% parity).
+    hf_ov: Dict[str, Any] = {"architectures": ["LoopedQwen3_5ForCausalLM"]}
+    if os.environ.get("VLLM_LOOPED_CD_OMEGA"):
+        hf_ov["looped_qwen"] = {
+            "num_passes": T,
+            "loop_cd_omega": float(os.environ["VLLM_LOOPED_CD_OMEGA"]),
+            "loop_cd_ref": os.environ.get("VLLM_LOOPED_CD_REF", "prev"),
+            "loop_cd_rms_match": os.environ.get("VLLM_LOOPED_CD_RMS_MATCH", "1") not in ("0", "false", "False"),
+        }
     llm_kwargs: Dict[str, Any] = dict(
         model=model_id,
-        hf_overrides={"architectures": ["LoopedQwen3_5ForCausalLM"]},
+        hf_overrides=hf_ov,
         dtype="bfloat16",
         max_model_len=max_model_len,
         gpu_memory_utilization=gpu_mem_util,
@@ -379,14 +425,15 @@ def run_worker_depth(
     active_suites: List[str] = []
     t1_reusable_suites = {"aime_2024_official", "aime_2025_official", "humaneval_plus_direct"}
 
+    eff_tag = tag or f"T{T}"
     for sname, cfg in suites.items():
         if T not in cfg["depths"]:
             continue
-        out_f = out_dir / f"{sname}_T{T}.jsonl"
+        out_f = out_dir / f"{sname}_{eff_tag}.jsonl"
         if out_f.exists():
             existing = [json.loads(l) for l in out_f.read_text().split("\n") if l.strip()]
             if any(r.get("summary") for r in existing):
-                print(f"[skip] {sname} T={T} already completed in {out_f}!", flush=True)
+                print(f"[skip] {sname} {eff_tag} already completed in {out_f}!", flush=True)
                 continue
 
         active_suites.append(sname)
@@ -397,6 +444,7 @@ def run_worker_depth(
             T,
             reuse_prev_stops=bool(cfg.get("reuse_prev")),
             reuse_t1_completed=(T == 1 and aime_trials == 1 and sname in t1_reusable_suites),
+            tag=eff_tag,
         )
         suite_reused[sname] = reused
         items = cfg["items"]
@@ -488,14 +536,14 @@ def run_worker_depth(
         # during the 80k straggler tail, while every finished rollout flushes immediately!
         pending_jobs.sort(key=lambda j: -int(j[4].max_tokens))
         print(
-            f"\n>>> [vLLM-80k T={T}] Streaming {len(pending_jobs)} sequences "
+            f"\n>>> [vLLM-80k {eff_tag}] Streaming {len(pending_jobs)} sequences "
             f"(cap={cap_tokens}) across {len(active_suites)} suites with crash-safe .stream.jsonl cache ...",
             flush=True,
         )
         t0 = time.perf_counter()
         tot_gen_toks = 0
 
-        stream_handles = {s: (out_dir / f"{s}_T{T}.stream.jsonl").open("a") for s in active_suites}
+        stream_handles = {s: (out_dir / f"{s}_{eff_tag}.stream.jsonl").open("a") for s in active_suites}
         try:
             if hasattr(llm, "llm_engine") and hasattr(llm.llm_engine, "add_request") and hasattr(llm.llm_engine, "step"):
                 job_map: Dict[str, Tuple[str, int, dict, dict]] = {}
@@ -507,7 +555,7 @@ def run_worker_depth(
                 while next_j < len(pending_jobs) or in_flight > 0:
                     while next_j < len(pending_jobs) and in_flight < max_in_flight:
                         sname, idx, it, cfg, sp_obj, p_str = pending_jobs[next_j]
-                        req_id = f"T{T}_{sname}_{idx}_{next_j}"
+                        req_id = f"{eff_tag}_{sname}_{idx}_{next_j}"
                         job_map[req_id] = (sname, idx, it, cfg)
                         llm.llm_engine.add_request(req_id, p_str, sp_obj)
                         next_j += 1
@@ -530,13 +578,13 @@ def run_worker_depth(
                         if done_cnt % 25 == 0 or done_cnt == len(pending_jobs):
                             el = time.perf_counter() - t0
                             print(
-                                f"  [stream T={T}] {done_cnt}/{len(pending_jobs)} done "
+                                f"  [stream {eff_tag}] {done_cnt}/{len(pending_jobs)} done "
                                 f"(in_flight={in_flight}, {tot_gen_toks / max(1e-6, el):.1f} tok/s, {el:.0f}s)",
                                 flush=True,
                             )
                             if api is not None and done_cnt % 50 == 0:
                                 try:
-                                    sp_path = out_dir / f"{sname}_T{T}.stream.jsonl"
+                                    sp_path = out_dir / f"{sname}_{eff_tag}.stream.jsonl"
                                     api.upload_file(
                                         path_or_fileobj=str(sp_path),
                                         path_in_repo=f"{hf_out_prefix}/{sp_path.name}",
@@ -558,7 +606,7 @@ def run_worker_depth(
 
         dt_all = time.perf_counter() - t0
         print(
-            f"<<< [vLLM-80k T={T}] Finished {len(pending_jobs)} sequences ({tot_gen_toks} tokens) "
+            f"<<< [vLLM-80k {eff_tag}] Finished {len(pending_jobs)} sequences ({tot_gen_toks} tokens) "
             f"in {dt_all:.1f}s ({tot_gen_toks / max(1e-6, dt_all):.1f} tok/s)!",
             flush=True,
         )
@@ -588,6 +636,7 @@ def run_worker_depth(
             "summary": True,
             "suite": sname,
             "T": T,
+            "tag": eff_tag,
             "n": n_tot,
             "passed_24k": p24,
             "pass_at_1_24k": round(p24 / max(1, n_tot), 4),
@@ -604,10 +653,10 @@ def run_worker_depth(
             "newly_generated": n_tot - len(reused),
             "combined_wall_sec": round(dt_all, 1),
         }
-        out_f = out_dir / f"{sname}_T{T}.jsonl"
+        out_f = out_dir / f"{sname}_{eff_tag}.jsonl"
         out_f.write_text("\n".join(json.dumps(r) for r in rows + [summary]) + "\n")
         print(
-            f"[RESULT T={T}] {sname}: 24k={p24}/{n_tot} ({100*p24/n_tot:.1f}%, {c24} caps) | "
+            f"[RESULT {eff_tag}] {sname}: 24k={p24}/{n_tot} ({100*p24/n_tot:.1f}%, {c24} caps) | "
             f"64k={p64}/{n_tot} ({100*p64/n_tot:.1f}%, {c64} caps) | "
             f"80k={p80}/{n_tot} ({100*p80/n_tot:.1f}%, {c80} caps) | mean_tok={mean_tok:.1f} (max={max_tok_seen})",
             flush=True,
@@ -626,32 +675,36 @@ def run_worker_depth(
 def aggregate_uncapped_scoreboard(out_dir: Path, out_name: str = "scoreboard_uncapped.json") -> dict:
     board: Dict[str, Any] = {}
     for p in sorted(out_dir.glob("*_T*.jsonl")):
+        if p.name.endswith(".stream.jsonl"):
+            continue
         lines = [json.loads(l) for l in p.read_text().split("\n") if l.strip()]
         sums = [r for r in lines if r.get("summary")]
         if not sums:
             continue
         s = sums[-1]
         sname = s["suite"]
-        T = int(s["T"])
+        key_tag = str(s.get("tag") or s["T"])
         items = {int(r["i"]): r for r in lines if not r.get("summary")}
         entry = board.setdefault(sname, {"depths": {}, "items": {}})
-        entry["depths"][str(T)] = s
-        entry["items"][str(T)] = items
+        entry["depths"][key_tag] = s
+        entry["items"][key_tag] = items
 
     report: Dict[str, Any] = {}
     for sname, data in board.items():
         rep_s: Dict[str, Any] = {"depths": data["depths"]}
-        for cap_key, field in (("64k", "passed_64k"), ("80k", "passed")):
-            if "1" in data["items"]:
-                i1 = data["items"]["1"]
-                for d_str in sorted(data["items"], key=lambda x: int(x)):
-                    if d_str == "1":
+        for cap_key, field in (("24k", "passed_24k"), ("64k", "passed_64k"), ("80k", "passed")):
+            for base_k in ("1", "2", "3", "T1", "T2", "T3"):
+                if base_k not in data["items"]:
+                    continue
+                ib = data["items"][base_k]
+                for d_str in sorted(data["items"]):
+                    if d_str == base_k:
                         continue
                     id_map = data["items"][d_str]
-                    common = sorted(set(i1) & set(id_map))
-                    w = sum((not i1[k][field]) and id_map[k][field] for k in common)
-                    l = sum(i1[k][field] and (not id_map[k][field]) for k in common)
-                    rep_s[f"T{d_str}_vs_T1_{cap_key}"] = {"wins": w, "losses": l, "net": w - l}
+                    common = sorted(set(ib) & set(id_map))
+                    w = sum((not ib[k][field]) and id_map[k][field] for k in common)
+                    l = sum(ib[k][field] and (not id_map[k][field]) for k in common)
+                    rep_s[f"{d_str}_vs_{base_k}_{cap_key}"] = {"wins": w, "losses": l, "net": w - l}
         report[sname] = rep_s
 
     (out_dir / out_name).write_text(json.dumps(report, indent=2) + "\n")
@@ -663,7 +716,8 @@ def main() -> None:
     ap.add_argument("--model", default="Qwen/Qwen3.8-27B")
     ap.add_argument("--ckpt", default="", help="Adapter safetensors (optional for stock T=1)")
     ap.add_argument("--passes", default="2,3,1")
-    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep"], default="stage1a-completion")
+    ap.add_argument("--cd-specs", default="", help="Comma-sep LoopCD specs 'TAG:T:OMEGA:REF:RMS' (overrides --passes)")
+    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep", "loopcd-sweep"], default="stage1a-completion")
     ap.add_argument("--cap-tokens", type=int, default=81920, help="Max new tokens (default 81920 = 80k)")
     ap.add_argument("--aime-trials", type=int, default=1)
     ap.add_argument("--clamp-pass-idx", default="", help="Optional VLLM_LOOPED_CLAMP_PASS_IDX (e.g. '2' for T=5,6 Gate 0)")
@@ -672,6 +726,7 @@ def main() -> None:
     ap.add_argument("--hf-repo", default="")
     ap.add_argument("--hf-out-prefix", default="v3_runs/vllm_eval_stage1a_80k")
     ap.add_argument("--worker-depth", type=int, default=0)
+    ap.add_argument("--worker-tag", default="")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
@@ -694,13 +749,39 @@ def main() -> None:
             cache_dir=cache_dir,
             hf_repo=args.hf_repo,
             hf_out_prefix=args.hf_out_prefix,
+            tag=args.worker_tag,
         )
         return
 
-    depths = [int(x.strip()) for x in args.passes.split(",") if x.strip()]
-    for T in depths:
+    run_specs: List[Tuple[str, int, Optional[float], str, str]] = []
+    if args.cd_specs.strip():
+        for raw_sp in args.cd_specs.split(","):
+            raw_sp = raw_sp.strip()
+            if not raw_sp:
+                continue
+            parts = raw_sp.split(":")
+            tag_s = parts[0]
+            t_val = int(parts[1])
+            om_val = float(parts[2])
+            ref_val = parts[3] if len(parts) > 3 else "prev"
+            rms_val = parts[4] if len(parts) > 4 else "1"
+            run_specs.append((tag_s, t_val, om_val, ref_val, rms_val))
+    else:
+        for x in args.passes.split(","):
+            if x.strip():
+                t_val = int(x.strip())
+                run_specs.append((f"T{t_val}", t_val, None, "prev", "1"))
+
+    for tag_s, T, om_val, ref_val, rms_val in run_specs:
         env = os.environ.copy()
         env["VLLM_LOOPED_NUM_PASSES"] = str(T)
+        env["VLLM_CACHE_ROOT"] = str(cache_dir / f"vllm_cache_{tag_s}")
+        if om_val is not None:
+            env["VLLM_LOOPED_CD_OMEGA"] = str(om_val)
+            env["VLLM_LOOPED_CD_REF"] = ref_val
+            env["VLLM_LOOPED_CD_RMS_MATCH"] = rms_val
+        else:
+            env.pop("VLLM_LOOPED_CD_OMEGA", None)
         if args.clamp_pass_idx:
             env["VLLM_LOOPED_CLAMP_PASS_IDX"] = str(args.clamp_pass_idx)
         if T > 1:
@@ -722,13 +803,14 @@ def main() -> None:
             "--hf-repo", args.hf_repo,
             "--hf-out-prefix", args.hf_out_prefix,
             "--worker-depth", str(T),
+            "--worker-tag", tag_s,
         ]
         if ckpt_abs:
             cmd.extend(["--ckpt", ckpt_abs])
 
         rc = subprocess.call(cmd, env=env)
         if rc != 0:
-            raise SystemExit(f"Worker for T={T} exited with code {rc}")
+            raise SystemExit(f"Worker for {tag_s} (T={T}) exited with code {rc}")
 
     board = aggregate_uncapped_scoreboard(out_dir)
     print("\n================ UNCAPPED 64k / 80k PAIRED SCOREBOARD ================", flush=True)

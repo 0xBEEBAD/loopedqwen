@@ -280,6 +280,9 @@ class LoopConfig:
     deep_supervision: bool = True
     grad_checkpoint: bool = True
     max_passes: int = 8
+    loop_cd_omega: float = 0.0
+    loop_cd_ref: str = "prev"        # "prev" (m_{T-2}) | "first" (m_0)
+    loop_cd_rms_match: bool = True
 
     def __post_init__(self):
         if self.core_start <= 0 or self.core_start >= self.core_end:
@@ -1014,7 +1017,7 @@ class LoopedQwen38(nn.Module):
             hidden_out = last_hidden
         else:
             logits, hidden_out = self._head(
-                core_outs[-1],
+                self._apply_loop_cd(core_outs),
                 coda_caches=None,
                 ckpt=ckpt,
                 logit_slice=logit_slice,
@@ -1223,7 +1226,7 @@ class LoopedQwen38(nn.Module):
             hidden_out = last_hidden
         else:
             logits, hidden_out = self._head(
-                core_outs[-1],
+                self._apply_loop_cd(core_outs),
                 coda_c,
                 ckpt,
                 logit_slice=logit_slice,
@@ -1238,6 +1241,19 @@ class LoopedQwen38(nn.Module):
             hidden_out=hidden_out if return_hidden else None,
             captured=captured if capture_layers is not None else None,
         )
+
+    def _apply_loop_cd(self, core_outs: List[mx.array]) -> mx.array:
+        """Optional inference-time LoopCD-Hidden (arXiv:2610.02185) before Coda L40..63."""
+        final = core_outs[-1]
+        if self.training or len(core_outs) < 2 or self.cfg.loop_cd_omega == 0.0:
+            return final
+        ref = core_outs[0] if self.cfg.loop_cd_ref == "first" else core_outs[-2]
+        mf = final.astype(mx.float32)
+        rf = ref.astype(mx.float32)
+        h_cd = mf + float(self.cfg.loop_cd_omega) * (mf - rf)
+        if self.cfg.loop_cd_rms_match:
+            h_cd = _rms_match(h_cd, mf)
+        return h_cd.astype(final.dtype)
 
     @staticmethod
     def _pack_outputs(logits, *, core_outs=None, hidden_out=None, captured=None):

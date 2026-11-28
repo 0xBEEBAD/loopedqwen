@@ -52,6 +52,7 @@ from .layers import (
     PreFoldedWorkspaceEntry,
     SlicedLoRALinear,
     fold_lora_pair,
+    rms_match,
 )
 
 logger = init_logger(__name__)
@@ -73,6 +74,9 @@ class LoopedRuntimeConfig:
     coda_lora_layers: int = 12
     per_pass_conditioning: bool = True
     fp32_lora_eval: bool = False
+    loop_cd_omega: float = 0.0
+    loop_cd_ref: str = "prev"        # "prev" (m_{T-2}) | "first" (m_0)
+    loop_cd_rms_match: bool = True
 
 
 def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
@@ -97,6 +101,11 @@ def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
 
     env_t = os.environ.get("VLLM_LOOPED_NUM_PASSES")
     num_passes = int(env_t) if env_t else int(lc.get("num_passes", 2))
+    env_omega = os.environ.get("VLLM_LOOPED_CD_OMEGA", "").strip()
+    cd_omega = float(env_omega) if env_omega else float(lc.get("loop_cd_omega", 0.0))
+    cd_ref = os.environ.get("VLLM_LOOPED_CD_REF", "").strip() or str(lc.get("loop_cd_ref", "prev"))
+    env_rms = os.environ.get("VLLM_LOOPED_CD_RMS_MATCH", "").strip()
+    cd_rms = (env_rms not in ("0", "false", "False")) if env_rms else bool(lc.get("loop_cd_rms_match", True))
 
     return LoopedRuntimeConfig(
         ckpt_path=ckpt_path,
@@ -113,6 +122,9 @@ def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
         coda_lora_layers=int(lc.get("coda_lora_layers", 12)),
         per_pass_conditioning=bool(lc.get("per_pass_conditioning", True)),
         fp32_lora_eval=bool(lc.get("fp32_lora_eval", False)),
+        loop_cd_omega=cd_omega,
+        loop_cd_ref=cd_ref,
+        loop_cd_rms_match=cd_rms,
     )
 
 
@@ -419,11 +431,20 @@ class LoopedQwen3_5Model(Qwen3_5Model):
 
         self._loop_adapters_loaded = True
         logger.info(
-            "Loaded LoopedQwen3.8 adapters from %s (T=%d, %d pre-folded LoRA hooks, 0 duplicated base weights)",
+            "Loaded LoopedQwen3.8 adapters from %s (T=%d, %d pre-folded LoRA hooks, cd_omega=%.3f, cd_ref=%s, cd_rms=%s)",
             ckpt_path,
             T,
             total_loras,
+            self.loop_cfg.loop_cd_omega,
+            self.loop_cfg.loop_cd_ref,
+            self.loop_cfg.loop_cd_rms_match,
         )
+        if self.loop_cfg.loop_cd_omega != 0.0:
+            print(
+                f"[LoopCD] Active at L{ce}: T={T}, omega={self.loop_cfg.loop_cd_omega}, "
+                f"ref={self.loop_cfg.loop_cd_ref}, rms_match={self.loop_cfg.loop_cd_rms_match}",
+                flush=True,
+            )
 
     def forward(
         self,
@@ -462,10 +483,13 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                 hidden_states=hidden_states,
                 residual=residual,
             )
-        m_prev = hidden_states + residual
+        m0 = hidden_states + residual
+        m_prev = m0
+        m_penult = m0
 
         # 3. Extra core passes p = 1 .. T - 1 with per-pass KV + GDN cache & pre-folded LoRAs
         for p in range(1, T):
+            m_penult = m_prev
             x = self.workspace_entries[p - 1](anchor, m_prev)
             pass_layers = self.loop_pass_layers[p - 1]
             pass_mixers = self.cross_pass_mixers[p - 1]
@@ -478,6 +502,16 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                 )
                 x = h_out + res_out
             m_prev = x
+
+        # 3b. Optional LoopCD-Hidden (arXiv:2610.02185) before Coda L40..63 (0 extra FLOPs/KV)
+        if self.loop_cfg.loop_cd_omega != 0.0:
+            m_ref = m0 if self.loop_cfg.loop_cd_ref == "first" else m_penult
+            mf = m_prev.float()
+            rf = m_ref.float()
+            h_cd = mf + float(self.loop_cfg.loop_cd_omega) * (mf - rf)
+            if self.loop_cfg.loop_cd_rms_match:
+                h_cd = rms_match(h_cd, mf, eps=1e-6)
+            m_prev = h_cd.to(m_prev.dtype)
 
         # 4. Coda: layers core_end .. num_hidden_layers - 1 (with coda LoRAs on first 12 layers)
         hidden_states = m_prev
