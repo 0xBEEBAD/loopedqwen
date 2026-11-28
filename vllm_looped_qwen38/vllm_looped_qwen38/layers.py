@@ -32,6 +32,133 @@ def rms_match(src: torch.Tensor, ref: torch.Tensor, eps: float = 1e-6) -> torch.
     return src * (ref_rms / src_rms)
 
 
+def rms_per_stream(x: torch.Tensor, hc_count: int, eps: float = 1e-6) -> torch.Tensor:
+    """Per-(token, stream) RMS in FP32 broadcast across each stream of width `D // hc_count`."""
+    d = x.shape[-1] // hc_count
+    grouped = x.reshape(*x.shape[:-1], hc_count, d)
+    rms = torch.sqrt(torch.mean(grouped * grouped, dim=-1, keepdim=True) + eps)
+    return rms.expand_as(grouped).reshape(x.shape)
+
+
+class GroupedStandardRMSNorm(nn.Module):
+    """Per-stream RMSNorm matching `qwen4_exp_mlx.GroupedRMSNorm(hc_count * hidden, hidden)`."""
+
+    def __init__(self, dims: int, group_size: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.dims = int(dims)
+        self.group_size = int(group_size)
+        self.eps = float(eps)
+        self.register_buffer("weight", torch.ones(self.dims, dtype=torch.float32))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        orig_shape = x.shape
+        grouped = x.reshape(*orig_shape[:-1], -1, self.group_size)
+        normed = grouped * torch.rsqrt(torch.mean(grouped * grouped, dim=-1, keepdim=True) + self.eps)
+        return normed.reshape(orig_shape) * self.weight
+
+
+class HCPreFoldedWorkspaceEntry(nn.Module):
+    """4-stream Hyper-Connection recurrent entry gate matching `HCWorkspaceEntry` bit-for-bit."""
+
+    def __init__(self, hidden_size: int, hc_count: int, rank: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.hidden_size = int(hidden_size)
+        self.hc_count = int(hc_count)
+        hc_hidden = self.hc_count * self.hidden_size
+        eff_rank = min(int(rank), hc_hidden)
+        self.norm_s = GroupedStandardRMSNorm(hc_hidden, self.hidden_size, eps=eps)
+        self.norm_a = GroupedStandardRMSNorm(hc_hidden, self.hidden_size, eps=eps)
+        self.register_buffer("entry_a_t", torch.zeros(hc_hidden * 2, eff_rank, dtype=torch.float32))
+        self.register_buffer("entry_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
+        self.register_buffer("gs_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self.register_buffer("gm_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+
+    @torch.no_grad()
+    def load_from_ckpt(
+        self,
+        tensors: dict[str, torch.Tensor],
+        *,
+        p_idx: int,
+        rem_idx: int,
+        per_pass: bool,
+    ) -> None:
+        self.norm_s.weight.copy_(tensors["workspace_entry.norm_s.weight"].float())
+        self.norm_a.weight.copy_(tensors["workspace_entry.norm_a.weight"].float())
+        self.entry_a_t.copy_(tensors["workspace_entry.entry_a"].float().t().contiguous())
+        self.entry_b_t.copy_(tensors["workspace_entry.entry_b"].float().t().contiguous())
+
+        gs = tensors["workspace_entry.g_state_base"].float().clone()
+        gm = tensors["workspace_entry.g_mix_base"].float().clone()
+        if per_pass and "workspace_entry.g_state_pass" in tensors:
+            ns = tensors["workspace_entry.g_state_pass"].shape[0]
+            pi, ri = _clamp_slot(p_idx, ns), _clamp_slot(rem_idx, ns)
+            gs = gs + tensors["workspace_entry.g_state_pass"][pi].float() + tensors["workspace_entry.g_state_rem"][ri].float()
+            gm = gm + tensors["workspace_entry.g_mix_pass"][pi].float() + tensors["workspace_entry.g_mix_rem"][ri].float()
+        self.gs_eff.copy_(torch.tanh(gs))
+        self.gm_eff.copy_(gm)
+
+    def forward(self, anchor: torch.Tensor, s_prev: torch.Tensor) -> torch.Tensor:
+        orig_dtype = anchor.dtype
+        af = anchor.float()
+        sf = s_prev.float()
+        ns = self.norm_s(sf)
+        na = self.norm_a(af)
+        s_hat = ns * rms_per_stream(af, self.hc_count, eps=1e-6)
+        cat = torch.cat([ns, na], dim=-1)
+        delta = (cat @ self.entry_a_t) @ self.entry_b_t
+        out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta
+        return out.to(orig_dtype)
+
+
+class HCPreFoldedCrossPassMixer(nn.Module):
+    """4-stream Hyper-Connection cross-pass mixer matching `HCCrossPassMixer` bit-for-bit."""
+
+    def __init__(self, hidden_size: int, hc_count: int, rank: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.hidden_size = int(hidden_size)
+        self.hc_count = int(hc_count)
+        hc_hidden = self.hc_count * self.hidden_size
+        eff_rank = min(int(rank), hc_hidden)
+        self.norm = GroupedStandardRMSNorm(hc_hidden, self.hidden_size, eps=eps)
+        self.register_buffer("mix_a_t", torch.zeros(hc_hidden, eff_rank, dtype=torch.float32))
+        self.register_buffer("mix_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
+        self.register_buffer("g_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self.register_buffer("dk_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+
+    @torch.no_grad()
+    def load_from_ckpt(
+        self,
+        tensors: dict[str, torch.Tensor],
+        *,
+        step_idx: int,
+        p_idx: int,
+        rem_idx: int,
+        per_pass: bool,
+    ) -> None:
+        pfx = f"core_steps.{step_idx}.mixer."
+        self.norm.weight.copy_(tensors[f"{pfx}norm.weight"].float())
+        self.mix_a_t.copy_(tensors[f"{pfx}mix_a"].float().t().contiguous())
+        self.mix_b_t.copy_(tensors[f"{pfx}mix_b"].float().t().contiguous())
+
+        g = tensors[f"{pfx}gamma"].float().clone()
+        dk = tensors[f"{pfx}delta_kappa"].float().clone()
+        if per_pass and f"{pfx}gamma_pass" in tensors:
+            ns = tensors[f"{pfx}gamma_pass"].shape[0]
+            pi, ri = _clamp_slot(p_idx, ns), _clamp_slot(rem_idx, ns)
+            g = g + tensors[f"{pfx}gamma_pass"][pi].float() + tensors[f"{pfx}gamma_rem"][ri].float()
+            dk = dk + tensors[f"{pfx}dkappa_pass"][pi].float() + tensors[f"{pfx}dkappa_rem"][ri].float()
+        self.g_eff.copy_(g)
+        self.dk_eff.copy_(dk)
+
+    def forward(self, x: torch.Tensor, m_prev: torch.Tensor) -> torch.Tensor:
+        orig_dtype = x.dtype
+        u = self.norm(m_prev.float())
+        delta = (u @ self.mix_a_t) @ self.mix_b_t
+        xf = x.float()
+        out = xf + self.dk_eff * xf + self.g_eff * delta
+        return out.to(orig_dtype)
+
+
 class StandardRMSNorm(nn.Module):
     """Exact match for `mlx.nn.RMSNorm(hidden, eps=1e-5)`."""
 
@@ -177,6 +304,17 @@ class SlicedLoRALinear(nn.Module):
             self.register_buffer(f"b_t_{idx}", b_eff_t.contiguous())
 
         self._n_slices = len(self._ranges)
+
+    def __getattr__(self, name: str):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            if name == "quant_method":
+                raise
+            base = self._modules.get("base")
+            if base is not None:
+                return getattr(base, name)
+            raise
 
     @torch.no_grad()
     def update_slices_(

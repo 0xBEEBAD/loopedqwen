@@ -52,21 +52,28 @@ _MTP_RMSNORM_SUFFIXES = (
 # ---------------------------------------------------------------------------
 # Zero-copy hybrid cache snapshot / restore / clone
 # ---------------------------------------------------------------------------
-def snapshot_cache(cache: Sequence[Any]) -> List[Tuple]:
-    """O(1) zero-copy snapshot of a hybrid ``ArraysCache`` + ``KVCache`` list.
+def _is_qsa_cache(c: Any) -> bool:
+    return hasattr(c, "kv") and hasattr(c, "pooled_len") and hasattr(c, "raw_keys")
 
-    ``GatedDeltaNet`` replaces ``cache[0]`` and ``cache[1]`` out-of-place rather
-    than mutating the underlying ``mx.array`` buffers, and ``KVCache`` appends
-    along sequence axis 2, so saving references + integer offsets is exact.
+
+def snapshot_cache(cache: Sequence[Any]) -> List[Tuple]:
+    """O(1) zero-copy snapshot of a hybrid ``ArraysCache`` + ``KVCache`` + ``QSACache`` list.
+
+    ``GatedDeltaNet`` / ``PLELayer`` replace ``cache[i]`` out-of-place rather
+    than mutating the underlying ``mx.array`` buffers, and ``KVCache`` /
+    ``QSACache`` append along sequence axis, so saving references + integer
+    offsets is exact.
     """
     snap: List[Tuple] = []
     for c in cache:
         if isinstance(c, ArraysCache):
             snap.append(("arrays", list(c.cache), c.left_padding, c.lengths))
+        elif _is_qsa_cache(c):
+            snap.append(("qsa", int(c.kv.offset), int(c.pooled_len)))
         elif isinstance(c, KVCache):
             snap.append(("kv", int(c.offset)))
         else:
-            snap.append((" generic", copy.deepcopy(c)))
+            snap.append(("generic", copy.deepcopy(c)))
     return snap
 
 
@@ -81,6 +88,26 @@ def restore_cache(cache: Sequence[Any], snapshot: Sequence[Tuple]) -> None:
             c.cache = list(saved_arrays)
             c.left_padding = saved_lp
             c.lengths = saved_len
+        elif kind == "qsa":
+            _, saved_offset, saved_pooled = entry
+            if saved_offset == 0:
+                if hasattr(c, "reset"):
+                    c.reset()
+                else:
+                    c.kv.keys = None
+                    c.kv.values = None
+                    c.kv.offset = 0
+                    c.raw_keys = None
+                    c.pooled = None
+                    c.pooled_len = 0
+                    c.pooled_f32_t = None
+            elif c.kv.offset > saved_offset:
+                c.trim(c.kv.offset - saved_offset)
+                c.pooled_len = min(int(c.pooled_len), int(saved_pooled))
+            elif c.kv.offset < saved_offset:
+                raise ValueError(
+                    f"cannot roll QSACache forward from {c.kv.offset} to {saved_offset}"
+                )
         elif kind == "kv":
             _, saved_offset = entry
             if saved_offset == 0:
@@ -98,21 +125,37 @@ def restore_cache(cache: Sequence[Any], snapshot: Sequence[Tuple]) -> None:
 
 
 def clone_cache(cache: Sequence[Any]) -> List[Any]:
-    """Create an independent shallow-buffer copy suitable for prefix caching."""
+    """Create an independent non-aliased copy suitable for prefix caching."""
     cloned: List[Any] = []
     for c in cache:
         if isinstance(c, ArraysCache):
             nc = ArraysCache(len(c.cache))
-            nc.cache = [arr for arr in c.cache]
+            nc.cache = [None if arr is None else (arr + 0) for arr in c.cache]
             nc.left_padding = c.left_padding
             nc.lengths = c.lengths
+            cloned.append(nc)
+        elif _is_qsa_cache(c):
+            nc = type(c)(c.ratio, getattr(c, "pos_offset", 0)) if "pos_offset" in getattr(type(c).__init__, "__code__", ()).co_varnames else type(c)(c.ratio)
+            off = int(c.kv.offset)
+            if c.kv.keys is not None and off > 0:
+                # ``+ 0`` forces a fresh MLX buffer so future in-place slice writes never alias!
+                nc.kv.keys = mx.contiguous(c.kv.keys[..., :off, :] + 0)
+                nc.kv.values = mx.contiguous(c.kv.values[..., :off, :] + 0)
+                nc.kv.offset = off
+            if c.raw_keys is not None and off > 0:
+                nc.raw_keys = mx.contiguous(c.raw_keys[:, :off, :] + 0)
+            nb = min(int(c.pooled_len), off // max(1, int(c.ratio)))
+            if c.pooled is not None and nb > 0:
+                nc.pooled = mx.contiguous(c.pooled[:, :nb, :] + 0)
+                nc.pooled_len = nb
+            nc.pooled_f32_t = None
             cloned.append(nc)
         elif isinstance(c, KVCache):
             nc = KVCache()
             if c.keys is not None and c.offset > 0:
-                # Slice to active offset so future writes allocate/copy cleanly
-                nc.keys = mx.contiguous(c.keys[..., : c.offset, :])
-                nc.values = mx.contiguous(c.values[..., : c.offset, :])
+                # Materialize fresh buffer via ``+ 0`` so future in-place slice updates don't alias
+                nc.keys = mx.contiguous(c.keys[..., : c.offset, :] + 0)
+                nc.values = mx.contiguous(c.values[..., : c.offset, :] + 0)
                 nc.offset = int(c.offset)
             cloned.append(nc)
         else:
@@ -241,7 +284,7 @@ def resolve_mtp_file(model_dir: Optional[str | Path], explicit: Optional[str | P
     if model_dir is None:
         return None
     d = Path(model_dir)
-    for rel in ("mtp/weights.safetensors", "model-mtp.safetensors"):
+    for rel in ("mtp.safetensors", "mtp/weights.safetensors", "model-mtp.safetensors"):
         cand = d / rel
         if cand.is_file():
             return cand
@@ -285,8 +328,220 @@ def load_mtp_weights_into(
     return len(weights)
 
 
+def load_flash_mtp_weights_into(mtp: nn.Module, weight_file: str | Path) -> int:
+    """Load `Qwen4ExpMTP` weights from `mtp.safetensors` (quantized, FP8, or BF16),
+    splitting raw HF `.mlp.experts.*` tensors,quantizing 3D `SwitchLinear` experts,
+    and applying per-tensor zero-centered `(1+w)` detection.
+    """
+    from mlx.utils import tree_flatten as _tf
+    from qwen4_exp_mlx import dequantize_fp8_weights, needs_zero_centered_norm_shift
+
+    raw = dequantize_fp8_weights(dict(mx.load(str(weight_file))))
+    is_raw_hf = any(".mlp.experts.gate_up_proj" in k for k in raw)
+    norm_conv = "delta" if is_raw_hf else None
+    hid = int(mtp.args.hidden_size)
+
+    stripped: Dict[str, mx.array] = {}
+    stacked: Dict[str, Dict[int, mx.array]] = {}
+    for k, v in raw.items():
+        s = _strip_mtp_prefix(k)
+        key = s if s is not None else k
+        if ".mlp.experts." in key and "scale_inv" not in key:
+            if key.endswith(("gate_up_proj", "down_proj")):
+                prefix = key.split(".mlp.experts.", 1)[0]
+                if key.endswith("gate_up_proj"):
+                    if v.shape[1] == hid:
+                        gate, up = mx.split(v, 2, axis=-1)
+                        gate, up = gate.swapaxes(1, 2), up.swapaxes(1, 2)
+                    else:
+                        gate, up = mx.split(v, 2, axis=1)
+                    stripped[f"{prefix}.mlp.switch_mlp.gate_proj.weight"] = gate
+                    stripped[f"{prefix}.mlp.switch_mlp.up_proj.weight"] = up
+                else:
+                    if v.shape[2] == hid:
+                        v = v.swapaxes(1, 2)
+                    stripped[f"{prefix}.mlp.switch_mlp.down_proj.weight"] = v
+                continue
+            if ".weight" in key:
+                prefix, rest = key.split(".mlp.experts.", 1)
+                idx_s, proj_rest = rest.split(".", 1)
+                proj = proj_rest.rsplit(".weight", 1)[0]
+                dest = f"{prefix}.mlp.switch_mlp.{proj}.weight"
+                stacked.setdefault(dest, {})[int(idx_s)] = v
+                continue
+        if key.endswith("conv1d.weight") and v.ndim == 3 and v.shape[-1] != 1:
+            v = v.moveaxis(2, 1)
+        if needs_zero_centered_norm_shift(key, v, norm_convention=norm_conv):
+            v = (v.astype(mx.float32) + 1.0).astype(v.dtype)
+        stripped[key] = v
+
+    for dest, parts in stacked.items():
+        stripped[dest] = mx.stack([parts[i] for i in range(len(parts))])
+
+    module_in: Dict[str, int] = {}
+    for pth, arr in _tf(mtp.parameters()):
+        if pth.endswith(".weight") and arr.ndim >= 2:
+            module_in[pth[: -len(".weight")]] = int(arr.shape[-1])
+
+    qmap: Dict[str, dict] = {}
+    for mod, in_f in module_in.items():
+        w = stripped.get(f"{mod}.weight")
+        sc = stripped.get(f"{mod}.scales")
+        if w is not None and sc is not None and w.dtype == mx.uint32:
+            bits = int(w.shape[-1]) * 32 // in_f
+            group = in_f // int(sc.shape[-1])
+            qmap[mod] = {"bits": bits, "group_size": group}
+
+    if qmap:
+        nn.quantize(mtp, group_size=64, bits=8, class_predicate=lambda p, _m: qmap.get(p, False))
+    mtp.load_weights(list(stripped.items()), strict=False)
+    mx.eval(mtp.parameters())
+    return len(stripped)
+
+
+def _wrap_flash_mtp_lora(
+    mtp: nn.Module,
+    rank: int = 16,
+    alpha: float = 32.0,
+    fp32_eval: bool = False,
+) -> List[nn.Module]:
+    from looped_qwen38_flash import (
+        LoRAPair,
+        _FusedGateUpSharedExpertWrapper,
+        _FusedSplitLoRAWrapper,
+    )
+
+    wrapped: List[nn.Module] = []
+    if rank <= 0:
+        return wrapped
+    restore = getattr(mtp, "_mtp_restore_actions", None)
+    if restore is None:
+        restore = []
+        object.__setattr__(mtp, "_mtp_restore_actions", restore)
+
+    def _unfreeze_lora(m: nn.Module):
+        m.unfreeze(keys=["lora_a", "lora_b"], strict=False)
+
+    hidden = int(mtp.args.hidden_size)
+    for attr in ("fc_embedding", "fc_hidden"):
+        proj = getattr(mtp, attr, None)
+        if isinstance(proj, LoRALinear):
+            _unfreeze_lora(proj)
+            wrapped.append(proj)
+        elif proj is not None:
+            i_d, o_d = _linear_dims(proj)
+            mod = LoRALinear(proj, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+            setattr(mtp, attr, mod)
+            restore.append(("setattr", mtp, attr, proj))
+            wrapped.append(mod)
+
+    for layer in mtp.layers:
+        sa = layer.self_attn
+        fused_qkv = getattr(sa, "qkv_fused", None)
+        if isinstance(fused_qkv, _FusedSplitLoRAWrapper):
+            for h in fused_qkv._holders:
+                if h is not None:
+                    _unfreeze_lora(h)
+                    wrapped.append(h)
+        elif fused_qkv is not None:
+            splits = list(fused_qkv._splits)
+            total_out = int(fused_qkv.scales.shape[0])
+            bounds = [0, *splits, total_out]
+            holders = []
+            for idx, name in enumerate(("q_proj", "k_proj", "v_proj")):
+                had = hasattr(sa, name)
+                prev = getattr(sa, name, None)
+                p = LoRAPair(hidden, bounds[idx + 1] - bounds[idx], rank, alpha, fp32_eval=fp32_eval)
+                setattr(sa, name, p)
+                restore.append(("setattr", sa, name, prev) if had else ("delattr", sa, name, None))
+                holders.append(p)
+                wrapped.append(p)
+            if len(bounds) - 1 > 3:
+                holders.append(None)
+            sa.qkv_fused = _FusedSplitLoRAWrapper(fused_qkv, holders)
+            restore.append(("setattr", sa, "qkv_fused", fused_qkv))
+        else:
+            for name in ("q_proj", "k_proj", "v_proj"):
+                proj = getattr(sa, name, None)
+                if isinstance(proj, (LoRALinear, LoRAPair)):
+                    _unfreeze_lora(proj)
+                    wrapped.append(proj)
+                elif proj is not None:
+                    i_d, o_d = _linear_dims(proj)
+                    mod = LoRALinear(proj, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+                    setattr(sa, name, mod)
+                    restore.append(("setattr", sa, name, proj))
+                    wrapped.append(mod)
+
+        o_proj = getattr(sa, "o_proj", None)
+        if isinstance(o_proj, LoRALinear):
+            _unfreeze_lora(o_proj)
+            wrapped.append(o_proj)
+        elif o_proj is not None:
+            i_d, o_d = _linear_dims(o_proj)
+            mod = LoRALinear(o_proj, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+            sa.o_proj = mod
+            restore.append(("setattr", sa, "o_proj", o_proj))
+            wrapped.append(mod)
+
+        se = getattr(layer.mlp, "shared_expert", None)
+        if isinstance(se, _FusedGateUpSharedExpertWrapper):
+            for nm in ("gate_proj", "up_proj", "down_proj"):
+                sub = getattr(se, nm, None)
+                if sub is not None:
+                    _unfreeze_lora(sub)
+                    wrapped.append(sub)
+        elif se is not None and hasattr(se, "gu_weight") and not hasattr(se, "up_proj"):
+            inter = int(se.gu_scales.shape[0]) // 2
+            gp = LoRAPair(hidden, inter, rank, alpha, fp32_eval=fp32_eval)
+            up_p = LoRAPair(hidden, inter, rank, alpha, fp32_eval=fp32_eval)
+            i_d, o_d = _linear_dims(se.down_proj)
+            dn_w = LoRALinear(se.down_proj, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+            layer.mlp.shared_expert = _FusedGateUpSharedExpertWrapper(se, gp, up_p, dn_w)
+            restore.append(("setattr", layer.mlp, "shared_expert", se))
+            wrapped.extend([gp, up_p, dn_w])
+        elif se is not None:
+            for name in ("gate_proj", "up_proj", "down_proj"):
+                proj = getattr(se, name, None)
+                if isinstance(proj, LoRALinear):
+                    _unfreeze_lora(proj)
+                    wrapped.append(proj)
+                elif proj is not None:
+                    i_d, o_d = _linear_dims(proj)
+                    mod = LoRALinear(proj, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+                    setattr(se, name, mod)
+                    restore.append(("setattr", se, name, proj))
+                    wrapped.append(mod)
+
+        gate = getattr(layer.mlp, "gate", None)
+        if isinstance(gate, LoRALinear):
+            _unfreeze_lora(gate)
+            wrapped.append(gate)
+        elif gate is not None:
+            i_d, o_d = _linear_dims(gate)
+            mod = LoRALinear(gate, i_d, o_d, rank=rank, alpha=alpha, fp32_eval=fp32_eval)
+            layer.mlp.gate = mod
+            restore.append(("setattr", layer.mlp, "gate", gate))
+            wrapped.append(mod)
+    return wrapped
+
+
+def _unwrap_flash_mtp_lora(mtp: Optional[nn.Module]) -> None:
+    if mtp is None:
+        return
+    restore = getattr(mtp, "_mtp_restore_actions", None)
+    if not restore:
+        return
+    for kind, owner, attr, orig in reversed(restore):
+        if kind == "setattr":
+            setattr(owner, attr, orig)
+        elif kind == "delattr" and hasattr(owner, attr):
+            delattr(owner, attr)
+    restore.clear()
+
+
 def attach_mtp(
-    model: LoopedQwen38,
+    model: Any,
     mtp_weights_path: Optional[str | Path] = None,
     model_dir: Optional[str | Path] = None,
     num_layers: int = 1,
@@ -294,10 +549,51 @@ def attach_mtp(
     lora_alpha: float = 32.0,
     freeze_pretrained: bool = True,
     hidden_state_mode: str = "pre_norm",
-) -> Qwen38MTPHead:
-    """Attach a ``Qwen38MTPHead`` (pretrained or fresh) to ``LoopedQwen38``."""
-    mtp = Qwen38MTPHead(model.args, num_layers=num_layers)
+) -> nn.Module:
+    """Attach architecture-matched MTP head (`Qwen4ExpMTP` or `Qwen38MTPHead`)."""
+    raw_args = getattr(model, "args", None)
+    text_cfg = getattr(raw_args, "text_config", raw_args)
+    is_qwen4 = (
+        getattr(raw_args, "model_type", "") in ("qwen4_exp", "qwen4_exp_text")
+        or hasattr(raw_args, "hc_count")
+        or (isinstance(text_cfg, dict) and "hc_count" in text_cfg)
+        or hasattr(text_cfg, "hc_count")
+    )
     resolved = resolve_mtp_file(model_dir, mtp_weights_path)
+    if is_qwen4:
+        from qwen4_exp_mlx import Qwen4ExpMTP, TextArgs
+
+        text_args = (
+            TextArgs.from_dict(dict(text_cfg))
+            if isinstance(text_cfg, dict)
+            else (
+                getattr(model.language_model, "args", text_cfg)
+                if hasattr(model, "language_model")
+                else text_cfg
+            )
+        )
+        existing = getattr(model, "mtp", None)
+        if isinstance(existing, Qwen4ExpMTP) and resolved is None:
+            mtp = existing
+        else:
+            mtp = Qwen4ExpMTP(text_args)
+            if resolved is not None:
+                load_flash_mtp_weights_into(mtp, resolved)
+        if freeze_pretrained:
+            mtp.freeze()
+        else:
+            for lyr in mtp.layers:
+                if getattr(lyr.self_attn, "indexer", None) is not None:
+                    lyr.self_attn.indexer.freeze()
+        fp32_eval = bool(getattr(getattr(model, "cfg", None), "fp32_lora_eval", False))
+        if lora_rank > 0:
+            _wrap_flash_mtp_lora(mtp, rank=lora_rank, alpha=lora_alpha, fp32_eval=fp32_eval)
+        model.mtp = mtp
+        model.mtp_hidden_state_mode = "widened_pre_mixer"
+        mx.eval(mtp.parameters())
+        return mtp
+
+    mtp = Qwen38MTPHead(model.args, num_layers=num_layers)
     if resolved is not None:
         load_mtp_weights_into(mtp, resolved)
         if freeze_pretrained:
@@ -352,7 +648,7 @@ def _sample_token(logits_1d: mx.array, sampler: Optional[Callable] = None) -> Tu
 
 
 def _draft_with_mtp(
-    model: LoopedQwen38,
+    model: Any,
     last_hidden_slice: mx.array,
     newly_emitted: Sequence[int],
     mtp_cache: List[Any],
@@ -363,8 +659,18 @@ def _draft_with_mtp(
     and propose ``num_draft`` speculative tokens.
     """
     tok_arr = mx.array([list(newly_emitted)], dtype=mx.int32)
-    mtp_logits = model.mtp_forward(last_hidden_slice, tok_arr, mtp_cache=mtp_cache)
-    mx.eval(mtp_logits)
+    chains_hidden = getattr(model, "mtp_hidden_state_mode", "") == "widened_pre_mixer"
+    if chains_hidden and num_draft > 1:
+        mtp_logits, h_mtp_0 = model.mtp_forward(
+            last_hidden_slice, tok_arr, mtp_cache=mtp_cache, return_hidden=True
+        )
+        mx.eval(mtp_logits, h_mtp_0)
+        cur_hid = h_mtp_0[:, -1:, :]
+    else:
+        mtp_logits = model.mtp_forward(last_hidden_slice, tok_arr, mtp_cache=mtp_cache)
+        mx.eval(mtp_logits)
+        cur_hid = last_hidden_slice[:, -1:, :]
+
     d0, _ = _sample_token(mtp_logits[0, -1], sampler)
     drafts = [d0]
     if num_draft <= 1:
@@ -373,13 +679,22 @@ def _draft_with_mtp(
     # Optional multi-step chain: snapshot mtp_cache so uncommitted chain steps
     # roll back cleanly before the next verified update.
     chain_snap = snapshot_cache(mtp_cache)
-    cur_hid = last_hidden_slice[:, -1:, :]
     cur_tok = d0
     for _ in range(1, num_draft):
-        step_logits = model.mtp_forward(
-            cur_hid, mx.array([[cur_tok]], dtype=mx.int32), mtp_cache=mtp_cache
-        )
-        mx.eval(step_logits)
+        if chains_hidden:
+            step_logits, next_hid = model.mtp_forward(
+                cur_hid,
+                mx.array([[cur_tok]], dtype=mx.int32),
+                mtp_cache=mtp_cache,
+                return_hidden=True,
+            )
+            mx.eval(step_logits, next_hid)
+            cur_hid = next_hid[:, -1:, :]
+        else:
+            step_logits = model.mtp_forward(
+                cur_hid, mx.array([[cur_tok]], dtype=mx.int32), mtp_cache=mtp_cache
+            )
+            mx.eval(step_logits)
         nxt, _ = _sample_token(step_logits[0, -1], sampler)
         drafts.append(nxt)
         cur_tok = nxt
@@ -423,30 +738,42 @@ def mtp_speculative_stream(
     mtp_cache = model.make_mtp_cache()
     assert mtp_cache is not None
 
-    # 1. Chunked prefill for long coding contexts
+    # 1. Chunked prefill for long coding contexts (skip full vocab projection on non-final chunks)
     L = len(prompt_ids)
     pos = 0
     while L - pos > prefill_step_size:
         chunk = mx.array([list(prompt_ids[pos : pos + prefill_step_size])], dtype=mx.int32)
         _, chunk_hid = model.forward(
-            chunk, cache=target_cache, num_passes=T, deep_supervision=False, return_hidden=True
+            chunk,
+            cache=target_cache,
+            num_passes=T,
+            deep_supervision=False,
+            skip_lm_head=True,
+            return_hidden=True,
         )
-        # Warm mtp_cache across prompt chunk
+        # Warm mtp_cache across prompt chunk without projecting 248k-vocab logits
         next_chunk_ids = mx.array(
             [list(prompt_ids[pos + 1 : pos + prefill_step_size + 1])], dtype=mx.int32
         )
-        mtp_out = model.mtp_forward(chunk_hid, next_chunk_ids, mtp_cache=mtp_cache)
+        mtp_out = model.mtp_forward(
+            chunk_hid, next_chunk_ids, mtp_cache=mtp_cache, return_normed=True
+        )
         mx.eval(chunk_hid, mtp_out)
         pos += prefill_step_size
 
     tail = mx.array([list(prompt_ids[pos:])], dtype=mx.int32)
     logits, tail_hid = model.forward(
-        tail, cache=target_cache, num_passes=T, deep_supervision=False, return_hidden=True
+        tail,
+        cache=target_cache,
+        num_passes=T,
+        deep_supervision=False,
+        logit_slice=slice(-1, None),
+        return_hidden=True,
     )
     stats.target_forwards += 1
     if tail.shape[1] > 1:
         mtp_warm = model.mtp_forward(
-            tail_hid[:, :-1, :], tail[:, 1:], mtp_cache=mtp_cache
+            tail_hid[:, :-1, :], tail[:, 1:], mtp_cache=mtp_cache, return_normed=True
         )
         mx.eval(logits, tail_hid, mtp_warm)
     else:
@@ -624,18 +951,30 @@ def mtp_speculative_generate(
 # DFlash2 Block-Diffusion Target Adapter & Verification Loop
 # ---------------------------------------------------------------------------
 class DFlashTargetAdapter:
-    """Exposes ``LoopedQwen38`` with the exact hidden-state tap contract required
-    by ``z-lab/Qwen3.8-27B-DFlash2`` and ``dflash-mlx`` (default taps:
-    ``[5, 19, 33, 47, 61]``).
+    """Exposes ``LoopedQwen38`` or ``LoopedQwen38Flash`` with the exact hidden-state
+    tap contract required by ``z-lab/Qwen3.8-27B-DFlash2``, ``incoai/Qwen3.8-Flash-Next-DFlash2``,
+    and ``dflash-mlx`` (auto-selecting 48L ``(5, 15, 25, 35, 45)`` vs 64L ``(5, 19, 33, 47, 61)``).
     """
 
     def __init__(
         self,
-        model: LoopedQwen38,
-        target_layer_ids: Sequence[int] = DFLASH2_DEFAULT_LAYERS,
+        model: Any,
+        target_layer_ids: Optional[Sequence[int]] = None,
         num_passes: Optional[int] = None,
     ):
         self.model = model
+        if target_layer_ids is None:
+            is_qwen4 = getattr(model.args, "model_type", "") in (
+                "qwen4_exp",
+                "qwen4_exp_text",
+            ) or hasattr(model.args, "hc_count")
+            if is_qwen4:
+                from looped_qwen38_flash import DFLASH2_FLASH_DEFAULT_LAYERS
+
+                n_layers = len(model.layers)
+                target_layer_ids = tuple(l for l in DFLASH2_FLASH_DEFAULT_LAYERS if l < n_layers)
+            else:
+                target_layer_ids = DFLASH2_DEFAULT_LAYERS
         self.target_layer_ids = tuple(target_layer_ids)
         self.num_passes = model.cfg.num_passes if num_passes is None else num_passes
 
@@ -689,9 +1028,13 @@ def dflash_speculative_generate(
     """
     if block_size < 2:
         raise ValueError("block_size must be >= 2 (1 anchor + >=1 draft tokens)")
+    if len(prompt_ids) == 0:
+        raise ValueError("prompt_ids must be non-empty")
+    stats = SpecDecodeStats()
+    if max_tokens <= 0:
+        return [], stats
     num_draft = block_size - 1
     eos_set = set(eos_token_ids)
-    stats = SpecDecodeStats()
     out_tokens: List[int] = []
 
     target_cache = adapter.make_cache()

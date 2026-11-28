@@ -231,10 +231,16 @@ def install_chunked_gated_delta_training(chunk_size: int = 64) -> None:
     cs = _next_pow2_ge2(max(8, int(chunk_size)))
 
     def _chunked_gated_delta_ops(q, k, v, g, beta, state=None, mask=None):
-        if mask is not None or g.ndim != 3 or q.shape[1] <= 8:
+        if g.ndim != 3 or q.shape[1] < 1:
             return orig_ops(q, k, v, g, beta, state, mask)
         # Safe floor 1e-12 prevents 1/g > FLT_MAX in VJP when called with pre-exponentiated g
         log_g = mx.log(mx.maximum(g.astype(mx.float32), 1e-12))
+        if mask is not None:
+            m3 = mask[..., None]
+            m4 = mask[..., None, None]
+            log_g = mx.where(m3, log_g, 0.0)
+            beta = mx.where(m3, beta, 0.0)
+            q = mx.where(m4, q, 0)
         return _run_wy_chunked_from_logg(q, k, v, log_g, beta, state, cs)
 
     def _chunked_gated_delta_update(
@@ -245,7 +251,7 @@ def install_chunked_gated_delta_training(chunk_size: int = 64) -> None:
             return orig_update(
                 q, k, v, a, b, A_log, dt_bias, state, mask, use_kernel=True
             )
-        if mask is not None or a.ndim != 3 or q.shape[1] <= 8:
+        if a.ndim != 3 or q.shape[1] < 1:
             return orig_update(
                 q, k, v, a, b, A_log, dt_bias, state, mask, use_kernel=False
             )
@@ -254,6 +260,12 @@ def install_chunked_gated_delta_training(chunk_size: int = 64) -> None:
         log_g = -mx.exp(A_log.astype(mx.float32)) * nn.softplus(
             a.astype(mx.float32) + dt_bias.astype(mx.float32)
         )
+        if mask is not None:
+            m3 = mask[..., None]
+            m4 = mask[..., None, None]
+            log_g = mx.where(m3, log_g, 0.0)
+            beta = mx.where(m3, beta, 0.0)
+            q = mx.where(m4, q, 0)
         return _run_wy_chunked_from_logg(q, k, v, log_g, beta, state, cs)
 
     gd.gated_delta_ops = _chunked_gated_delta_ops

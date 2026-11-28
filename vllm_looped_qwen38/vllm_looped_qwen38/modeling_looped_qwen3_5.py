@@ -82,7 +82,13 @@ class LoopedRuntimeConfig:
     loop_cd_rms_match: bool = True
 
 
-def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
+def resolve_loop_config(
+    vllm_config: VllmConfig,
+    *,
+    default_core_start: int = 24,
+    default_core_end: int = 40,
+    default_coda_lora_layers: int = 12,
+) -> LoopedRuntimeConfig:
     hf_cfg = vllm_config.model_config.hf_config
     text_cfg = vllm_config.model_config.hf_text_config
     raw = (
@@ -127,8 +133,8 @@ def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
     return LoopedRuntimeConfig(
         ckpt_path=ckpt_path,
         num_passes=num_passes,
-        core_start=int(lc.get("core_start", 24)),
-        core_end=int(lc.get("core_end", 40)),
+        core_start=int(lc.get("core_start", default_core_start)),
+        core_end=int(lc.get("core_end", default_core_end)),
         mode=str(lc.get("mode", "gated_workspace")),
         mixer_rank=int(lc.get("mixer_rank", 128)),
         entry_rank=int(lc.get("entry_rank", lc.get("mixer_rank", 128))),
@@ -136,7 +142,7 @@ def resolve_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
         lora_alpha=float(lc.get("lora_alpha", 32.0)),
         lora_targets=str(lc.get("lora_targets", "routing_and_out")),
         coda_lora_rank=int(lc.get("coda_lora_rank", 16)),
-        coda_lora_layers=int(lc.get("coda_lora_layers", 12)),
+        coda_lora_layers=int(lc.get("coda_lora_layers", default_coda_lora_layers)),
         per_pass_conditioning=bool(lc.get("per_pass_conditioning", True)),
         fp32_lora_eval=bool(lc.get("fp32_lora_eval", False)),
         loop_cd_omega=cd_omega,
