@@ -135,9 +135,20 @@ Evaluated under official `Qwen3.8` sampling (`temperature=1.0`, `top_p=0.95`, `t
 
 ---
 
+## To Explore Next (Open Optimizations & Research Directions)
+
+Full implementation recipes and architectural notes live in **[`docs/TO_EXPLORE.md`](docs/TO_EXPLORE.md)** — PRs and benchmarks welcome:
+
+1. **Loop-Aware Mixed-Precision (`4/6/8-bit` Cliff & Core Protection) + Offline `G1–G3` Gauge Folding (`24–32 GB` Macs):** In `LoopedQwen38`, core layers `L24..39` run `3×` per token so 4-bit PTQ error compounds across passes, while `L0`, `L23` (anchor seam), and `L63` (MTP seam) sit on high-sensitivity boundaries. Both `liblooped_qwen38.dylib` and `mlx-lm` *already* resolve `bits`/`group_size` per tensor dynamically — so an offline script keeping `L0/L23/L63/lm_head` in `8-bit`, core `L24..39` in `6-bit`, and remaining layers in `4-bit` (`~17.2 GB` / `~4.65 bpw`), paired with offline `RMSNorm ↔ Linear` (`G1–G2`) and `RoPE q ↔ k` (`G3`) gauge folding + LoRA conjugation, can be tested in ~15 minutes with zero engine or plugin changes.
+2. **CUDA-Graph `LoopedQwen3_5MTP` Speculator in `vllm_looped_qwen38`:** Wiring our calibrated `model-mtp.safetensors` (`pre_norm` `L63` hidden state) into `vLLM`'s `--speculative-config '{"method": "mtp", "num_speculative_tokens": 3}'` (with `num_speculative_tokens_per_batch_size` auto-disabling above `BS=8`) for **`2×+` faster single-user (`BS=1..4`) CUDA `tok/s`**.
+3. **Adaptive Per-Token / Per-Chunk Depth (`T=2` vs. `T=3 + LoopCD`):** Using latent step norms (`||m_1 - m_0|| / ||m_1||`) to exit boilerplate tokens early while keeping `T=3 + LoopCD` on hard reasoning steps.
+4. **Training `Looped Qwen3.8-Flash-Next` (`qwen4_exp` 125B-A6B MoE):** Full MLX + `vLLM` loop infrastructure is already merged and unit-tested ([`docs/QWEN38_FLASH_LOOP_DESIGN.md`](docs/QWEN38_FLASH_LOOP_DESIGN.md)) and ready for Stage 1/2 training runs.
+
+---
+
 ## Repository Map
 
-- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) & [`CHANGELOG.md`](CHANGELOG.md) — Plain-English AI User Guide (Browser Chat, Mac App, Claude Code, Cursor, Cline, Cloud GPUs) and release changelog
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), [`docs/TO_EXPLORE.md`](docs/TO_EXPLORE.md), & [`CHANGELOG.md`](CHANGELOG.md) — Plain-English AI User Guide, open optimization roadmap, and release changelog
 - [`install_mac.sh`](install_mac.sh) & [`scripts/build_mac_dmg.sh`](scripts/build_mac_dmg.sh) — One-command Apple Silicon installer (`mlx-serve` & `--python` modes) and `.dmg` builder
 - [`install_cuda.sh`](install_cuda.sh) & [`docker/vllm_looped/Dockerfile`](docker/vllm_looped/Dockerfile) — One-command NVIDIA CUDA (`vLLM`) installer and Docker image
 - [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) — Standalone zero-fork `mlx-serve v26.11.4+` Zig plugin (`liblooped_qwen38.dylib` `v0.3.1` with `LoopCD-Hidden` + `BF16 MTP`)
