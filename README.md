@@ -1,89 +1,102 @@
-# Looped Qwen3.8-27B (`mlx-serve`, Pure `mlx-lm`, & `vLLM`)
+# Looped Qwen3.8-27B
 
-**Bringing `Inkling-2-Mini`'s recurrent latent-pass + native MTP architectural benefits to frozen `Qwen3.8-27B` via a `240 MB` (`0.23%` / `62.85M`-parameter) gated workspace adapter — with public HuggingFace weights and zero-fork plugins for Apple Silicon (`mlx-serve` & `mlx-lm`) and NVIDIA CUDA (`vLLM`).**
+**A smarter, 2× more concise local coding & reasoning AI — upgrading `Qwen 3.8 27B` to loop internally before speaking so it solves harder problems in half the `<think>` tokens (`~2–3.5×` faster time-to-answer).**
 
-- **HuggingFace Weights & MTP Sidecar:** [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B)
-- **macOS Installer & Prebuilt `.dmg` / `.dylib`:** [GitHub Releases (`v3.1.0`)](https://github.com/jasontitus/loopedqwen/releases/latest)
-- **Zero-Fork `mlx-serve` Plugin (`v26.11.4+`):** [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) (`T=3 + LoopCD-Hidden + BF16 MTP`)
-- **Zero-Fork `vLLM` Plugin (`vllm.general_plugins`):** [`vllm_looped_qwen38/`](vllm_looped_qwen38/README.md) (auto-downloads `v3.1` adapter)
+- **New to local AI? Read the plain-English [Everyday AI User Guide](docs/USER_GUIDE.md)** *(Browser Chat, Mac App, Claude Code, Cursor, Cline)*
+- **Download Mac `.dmg` & Installers:** [**GitHub Releases (`v3.1.0` Latest)**](https://github.com/jasontitus/loopedqwen/releases/latest) · [**Changelog & Resolved Issues**](CHANGELOG.md)
+- **Weights & MTP Sidecar:** [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B)
+- **Developer Plugins:** [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) (`mlx-serve`) · [`vllm_looped_qwen38/`](vllm_looped_qwen38/README.md) (`vLLM`)
 
 ![Official 80k Benchmark Scorecard](assets/charts/01_hero_benchmark_comparison.png)
 
 ---
 
-## Quickstart — Run in One Command
+## Start Here — For Everyday AI Users (No Coding Needed)
 
-### Option A: Apple Silicon Mac (`mlx-serve` — Works with Homebrew & Existing `Qwen3.8` Installs)
+### 1. Run on an Apple Silicon Mac (`24 GB+` RAM)
 
-Already use `brew install mlx-serve` (or `MLX-Serve.app`) and already pulled `Qwen 3.8`? Or starting fresh on a Mac? Run **one script** (zero Python `pip` packages needed):
+*(Already use **[MLX-Serve](https://mlxserve.com/)** or Homebrew `mlx-serve` and already downloaded `Qwen 3.8`? Our installer reuses your existing model automatically with **`0 GB` re-downloaded**!)*
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
-```
+- **Fastest (1 line in Terminal — zero macOS security popups):**
+  Open **Terminal** (`Cmd + Space` → type `Terminal`) and paste:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
+  ```
+- **Or use the Mac Disk Image (`.dmg`):**
+  Download **[`Looped-Qwen3.8-Mac-Installer.dmg`](https://github.com/jasontitus/loopedqwen/releases/latest/download/Looped-Qwen3.8-Mac-Installer.dmg)**, open it, and right-click → **Open** on **`Install Looped Qwen3.8.command`**.
 
-What this does automatically:
-1. **Reuses your existing `mlx-serve`** (`/opt/homebrew/bin/mlx-serve` or `MLX-Serve.app`), or installs `mlx-serve v26.11.4+` via Homebrew / standalone release if missing.
-2. **Installs & conformance-checks `liblooped_qwen38.dylib`** (`v0.3.1` with `LoopCD-Hidden` + calibrated BF16 MTP) into `~/.mlx-serve/plugins/`.
-3. **Reuses any `Qwen3.8-27B` already in `~/.mlx-serve/models/` or `~/.cache/huggingface/hub/` with `0 GB` base re-download** (otherwise pulls `4-bit` on `<36 GB` Macs, `6-bit` on `36–47 GB` Macs, or `8-bit` on `48 GB+` Macs).
-4. **Downloads the `240 MB` `v3.1` adapter + `810 MB` calibrated BF16 MTP sidecar**, creates a zero-copy pack at `~/.mlx-serve/models/Looped-Qwen3.8-27B`, and starts `http://127.0.0.1:11234`.
+As soon as setup finishes, **your browser automatically opens `http://127.0.0.1:11234` to a local ChatGPT-style chat window!** It also appears automatically inside **[MLX-Serve.app](https://github.com/ddalcu/mlx-serve/releases/latest/download/MLX-Serve.dmg)** as `Looped-Qwen3.8-27B`.
 
-Once installed, `Looped-Qwen3.8-27B` works everywhere in `mlx-serve`:
+### 2. Connect Claude Code, Cursor, Cline, or Any Chat App
 
-```bash
-mlx-serve run Looped-Qwen3.8-27B               # interactive terminal chat
-mlx-serve serve                                # on-demand server + Web UI + MLX-Serve.app
-mlx-serve launch claude                        # run Claude Code / Codex / OpenCode against it
-~/.local/bin/looped-qwen --passes 2 --omega 0  # switch recurrent passes (T=1/2/3) or LoopCD
-```
+Once running (`http://127.0.0.1:11234` on Mac, or `http://<gpu-ip>:8000` on NVIDIA GPUs):
 
-*(Prefer a graphical disk image? Download **`Looped-Qwen3.8-Mac-Installer.dmg`** from [Releases](https://github.com/jasontitus/loopedqwen/releases/latest) and open `Install Looped Qwen3.8.command`.)*
+- **Claude Code / Codex / OpenCode / Aider (1 command on Mac):**
+  ```bash
+  mlx-serve launch claude     # or: codex, opencode, aider
+  ```
+- **Cursor / Cline / Roo Code / Continue / ChatBox / OpenWebUI (OpenAI-compatible settings):**
+  - **Base URL:** `http://127.0.0.1:11234/v1` *(Mac)* or `http://<gpu-ip>:8000/v1` *(CUDA)*
+  - **API Key:** `local`
+  - **Model:** `Looped-Qwen3.8-27B` *(Mac)* or `Qwen/Qwen3.8-27B` *(CUDA)*
 
----
+### 3. Run on a PC or Cloud GPU (`RunPod` / `Vast.ai` / `Lambda` — `48 GB+` or `2×24 GB` NVIDIA GPU)
 
-### Option B: Apple Silicon Mac — Pure Python (`mlx-lm`, No `mlx-serve` Binary)
-
-Want to run purely in Python (`mlx` + `mlx-lm`) without installing `mlx-serve`?
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash -s -- --python
-```
-
-Or from a local `git clone` (automatically reuses any `Qwen3.8-27B` cached in `~/.mlx-serve/models` or `~/.cache/huggingface/hub`):
-
-```bash
-pip install -r requirements.txt
-python3 scripts/run_mlx.py --prompt "Find all positive integers n such that n^2 + 19n + 89 is a perfect square."
-```
-
----
-
-### Option C: NVIDIA CUDA GPUs (`vLLM` — 1-Line Auto-Installer, 2-Line `pip`, or `Docker`)
-
-**1. One-line CUDA installer** (detects GPU count & VRAM: selects `BF16` on `80 GB+` H100/H200/A100, or `FP8` on `48 GB` L40S/A6000 and `2×24 GB` RTX 4090s with automatic `--tensor-parallel-size`):
+Open a terminal on your Linux GPU machine or cloud pod and paste **one line** (automatically picks `FP8` on `48 GB` / `2×24 GB` GPUs or `BF16` on `80 GB+` GPUs):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash
 ```
 
-**2. Existing `vLLM` environment (2 commands — `v3.1` adapter auto-downloads from HuggingFace):**
+See **[`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** for full hardware sizing (`24 GB / 36 GB / 48 GB+`), step-by-step cloud GPU rental instructions, and troubleshooting.
+
+---
+
+## For AI Developers & ML Engineers
+
+### Option A: Pure Python on Apple Silicon (`mlx-lm`, No `mlx-serve` Binary)
+
+```bash
+# One-line isolated venv installer:
+curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash -s -- --python
+
+# Or from a local clone (reuses ~/.mlx-serve/models or HF cache automatically):
+pip install -r requirements.txt
+python3 scripts/run_mlx.py --prompt "Find all positive integers n such that n^2 + 19n + 89 is a perfect square."
+```
+
+### Option B: Existing `vLLM` Environment (2 Commands) or Docker
+
+`vllm-looped-qwen38` (`v0.3.1`) registers via `vllm.general_plugins` and **auto-downloads the `240 MB` `v3.1` adapter** from HuggingFace on first launch (`T=3 + LoopCD-Hidden ω=0.15` by default):
 
 ```bash
 pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
 
-# 80 GB+ GPU (BF16) — swap to Qwen/Qwen3.8-27B-FP8 on 48 GB GPUs (or add --tensor-parallel-size 2 on 2x24 GB):
+# 80 GB+ GPU (BF16) — swap to Qwen/Qwen3.8-27B-FP8 on 48 GB GPUs (add --tensor-parallel-size 2 on 2x24 GB):
 vllm serve Qwen/Qwen3.8-27B \
   --hf-overrides '{"architectures":["LoopedQwen3_5ForCausalLM"]}' \
   --dtype bfloat16 \
   --max-model-len 81920
 ```
 
-**3. Docker:**
+Docker:
 
 ```bash
 docker build -f docker/vllm_looped/Dockerfile -t looped-qwen38-vllm .
 docker run --gpus all --ipc=host -p 8000:8000 \
   -v ~/.cache/huggingface:/workspace/.cache/huggingface \
   looped-qwen38-vllm
+```
+
+### Option C: Build From Source & Run Architectural Tests (No 27B Download Required)
+
+```bash
+# Build liblooped_qwen38.dylib from Zig source (auto-fetches mlx-serve-plugin-kit-26.11.4 + Zig 0.17.0)
+./plugins/looped_qwen38/build_from_source.sh
+
+# Miniature MLX & PyTorch/vLLM invariant suites (< 50 MB RAM, offline)
+python3 tests/test_flash_loop_invariants.py
+HF_HUB_OFFLINE=1 python3 tests/test_vllm_flash_plugin.py
 ```
 
 ---
@@ -105,7 +118,7 @@ Evaluated under official `Qwen3.8` sampling (`temperature=1.0`, `top_p=0.95`, `t
 | **MBPP+ (`<think>`)** (`378`, greedy) | **`83.6%`** (`2,254` tok) | `83.1%` (`810` tok `T=2` / `707` tok `T=3`) | `83.1%` *(ties `24k` Base `83.1%`)* | `81.2%` (`499` tok) | **`-64%` to `-69%` tok** |
 | **GPQA Diamond** (`198`, `80k`) | **`86.9%`** (`18,655` tok)<br>*(`80.8%` @ `24k`)* | `80.8%` (`4,740` tok `T=2`) / `82.3%` (`4,940` tok `T=3`) | **Ties `24k` Base `80.8%`** in `3.6×` fewer tok;<br>`Gate-50`: `68% →` **`80%`** *(`T=3 + LoopCD`)* & **`82%`** *(`T=4`)* | `86.6%` *(pub)* (`87.5%` @ `63/72`, `10,409` tok) | **`-73%` tok** |
 
-> **Update (`LoopCD-Hidden` + `v3.1`):** Thanks to [`@beamivalice`](https://github.com/beamivalice) (author of [`sushi`](https://github.com/beamivalice/sushi)) for highlighting Apple's **LoopCD** paper ([`arXiv:2610.02185`](https://arxiv.org/abs/2610.02185)) and adding `LoopCD` support to `mlx-serve` ([`ddalcu/mlx-serve#1348`](https://github.com/ddalcu/mlx-serve/pull/1348)). Adding `LoopCD-Hidden` (`0` extra FLOPs, `0` extra cache) at `T=3` (`ω=0.15, ref="prev"`) lifts `v3.1` **`+3.2 pp` across `314` thinking items (`+15 / -5`)** and is now built into **both** `liblooped_qwen38.dylib` (`mlx-serve`) and `vllm_looped_qwen38` (`vLLM`). See [`docs/V31_AND_LOOPCD_REVIEW.md`](docs/V31_AND_LOOPCD_REVIEW.md) for the full isolated ablation.
+> **Update (`LoopCD-Hidden` + `v3.1`):** Thanks to [`@beamivalice`](https://github.com/beamivalice) (author of [`sushi`](https://github.com/beamivalice/sushi)) for highlighting Apple's **LoopCD** paper ([`arXiv:2610.02185`](https://arxiv.org/abs/2610.02185)) and adding `LoopCD` support to `mlx-serve` ([`ddalcu/mlx-serve#1348`](https://github.com/ddalcu/mlx-serve/pull/1348)). Adding `LoopCD-Hidden` (`0` extra FLOPs, `0` extra cache) at `T=3` (`ω=0.15, ref="prev"`) lifts `v3.1` **`+3.2 pp` across `314` thinking items (`+15 / -5`)** and is built into both `liblooped_qwen38.dylib` (`mlx-serve`) and `vllm_looped_qwen38` (`vLLM`). See [`docs/V31_AND_LOOPCD_REVIEW.md`](docs/V31_AND_LOOPCD_REVIEW.md).
 
 ---
 
@@ -113,30 +126,18 @@ Evaluated under official `Qwen3.8` sampling (`temperature=1.0`, `top_p=0.95`, `t
 
 ![Token Compression and MTP Speed Parity](assets/charts/02_speed_and_latency_breakthrough.png)
 
-1. **52%–71% Reasoning Token Compression:** Looping middle layers `24..39` (`16` hybrid GatedDeltaNet + Gated Attention blocks) shifts iterative refinement into 5120-d latent representations, cutting visible Chain-of-Thought tokens by more than half across `LiveCodeBench v6` (`31.6k → 13.1k`/`15.1k`), `AIME 2024` (`20.2k → 9.5k`), and `MMLU-Pro` (`5.0k → 1.6k`).
-2. **Calibrated BF16 MTP Speculative Decoding:** Calibrating Qwen3.8's native 1-layer BF16 Multi-Token Prediction (`MTP`) head (`model-mtp.safetensors`) on `LoopedQwen38`'s pre-norm hidden states achieves **`3.57` accepted draft tokens/round (`4.57` tok/step)** — delivering **`36.7 tok/s`** single-stream at `T=2` vs. **`37.1 tok/s`** at `T=1` on Apple M5 Max (`99%` per-token throughput parity).
+1. **52%–71% Reasoning Token Compression:** Looping middle layers `24..39` (`16` hybrid GatedDeltaNet + Gated Attention blocks) via a `240 MB` (`0.23%` / `62.85M`-parameter) gated workspace adapter shifts iterative refinement into 5120-d latent representations, cutting visible Chain-of-Thought tokens by more than half.
+2. **Calibrated BF16 MTP Speculative Decoding:** Calibrating Qwen3.8's native 1-layer BF16 Multi-Token Prediction (`MTP`) head (`model-mtp.safetensors`) achieves **`3.57` accepted draft tokens/round (`4.57` tok/step)** — delivering **`36.7 tok/s`** single-stream at `T=2` vs. **`37.1 tok/s`** at `T=1` on Apple M5 Max (`99%` per-token throughput parity).
 
 ![Selective T=3 Depth Scaling & v3.1 Recovery](assets/charts/03_depth_scaling_and_efficiency.png)
 
----
-
-## Building From Source & Running Tests (No 27B Download Required)
-
 ![Architecture and Zero-Fork Serving Plugins](assets/charts/04_architecture_and_training_card.png)
-
-```bash
-# 1. Build the macOS arm64 Zig plugin from source (auto-fetches mlx-serve-plugin-kit-26.11.4 + Zig 0.17.0)
-./plugins/looped_qwen38/build_from_source.sh
-
-# 2. Run miniature MLX & vLLM architectural invariant suites (< 50 MB RAM, no model weights needed)
-python3 tests/test_flash_loop_invariants.py
-python3 tests/test_vllm_flash_plugin.py
-```
 
 ---
 
 ## Repository Map
 
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) & [`CHANGELOG.md`](CHANGELOG.md) — Plain-English AI User Guide (Browser Chat, Mac App, Claude Code, Cursor, Cline, Cloud GPUs) and release changelog
 - [`install_mac.sh`](install_mac.sh) & [`scripts/build_mac_dmg.sh`](scripts/build_mac_dmg.sh) — One-command Apple Silicon installer (`mlx-serve` & `--python` modes) and `.dmg` builder
 - [`install_cuda.sh`](install_cuda.sh) & [`docker/vllm_looped/Dockerfile`](docker/vllm_looped/Dockerfile) — One-command NVIDIA CUDA (`vLLM`) installer and Docker image
 - [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) — Standalone zero-fork `mlx-serve v26.11.4+` Zig plugin (`liblooped_qwen38.dylib` `v0.3.1` with `LoopCD-Hidden` + `BF16 MTP`)

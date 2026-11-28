@@ -72,7 +72,7 @@ All Thinking suites use official `Qwen/Qwen3.8-27B` parameters (`temperature=1.0
 
 ---
 
-## Quickstart 1: Apple Silicon (`mlx-serve` — One-Line Installer)
+## Quickstart 1: Apple Silicon Mac (Browser Chat, Mac App, Claude Code, Cursor)
 
 Works seamlessly with Homebrew `mlx-serve` (`brew install ddalcu/mlx-serve/mlx-serve`), `MLX-Serve.app`, or fresh Macs — and **automatically reuses any `Qwen3.8-27B` already in `~/.mlx-serve/models/` or `~/.cache/huggingface/hub/` (`0 GB` base re-download)**:
 
@@ -80,9 +80,10 @@ Works seamlessly with Homebrew `mlx-serve` (`brew install ddalcu/mlx-serve/mlx-s
 curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
 ```
 
-Once installed, run `mlx-serve run Looped-Qwen3.8-27B`, `mlx-serve serve`, or select `Looped-Qwen3.8-27B` directly inside `MLX-Serve.app`.
-
-*(Want pure Python `mlx-lm` with no `mlx-serve` binary? Run `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash -s -- --python`.)*
+- **Browser Chat UI:** Opens automatically at **`http://127.0.0.1:11234`** as soon as loading completes (or download **`Looped-Qwen3.8-Mac-Installer.dmg`** from [GitHub Releases](https://github.com/jasontitus/loopedqwen/releases/latest)).
+- **Claude Code / Codex / OpenCode / Aider:** Run `mlx-serve launch claude` (or `codex`, `opencode`, `aider`).
+- **Cursor / Cline / Roo Code / ChatBox:** Set OpenAI Base URL = `http://127.0.0.1:11234/v1`, API Key = `local`, Model = `Looped-Qwen3.8-27B`.
+- **Pure Python (`mlx-lm`, no `mlx-serve` binary):** Append ` -s -- --python`. See the full **[Everyday AI User Guide](https://github.com/jasontitus/loopedqwen/blob/main/docs/USER_GUIDE.md)**.
 
 ## Quickstart 2: NVIDIA CUDA GPUs (`vLLM` — 1-Line Auto-Installer or 2-Line `pip`)
 

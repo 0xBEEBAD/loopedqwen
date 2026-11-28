@@ -39,26 +39,36 @@ EOF
 chmod +x "$APP_DIR/Install Looped Qwen3.8.command"
 
 cat > "$APP_DIR/README.txt" <<'EOF'
-Looped Qwen3.8-27B — Apple Silicon Installer
-=============================================
+Looped Qwen3.8-27B — Easy Mac Installer (Apple Silicon)
+=======================================================
 
-Quickest Start (Terminal — zero Gatekeeper prompts):
-  curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
+What this installs:
+  A private, offline AI assistant (Looped Qwen 3.8 27B) that thinks deeper
+  internally while writing ~2x less filler text — giving you a local browser
+  chat app AND a local server for Claude Code, Cursor, Cline, and ChatBox.
 
-Using this Disk Image (.dmg):
+How to install from this Disk Image (.dmg):
   1. Double-click "Install Looped Qwen3.8.command".
-     (If macOS Gatekeeper warns about an unsigned download, either run:
-        xattr -cr "/Volumes/Looped Qwen3.8 Installer"
-      or right-click "Install Looped Qwen3.8.command" -> Open.)
-  2. The installer automatically:
-     - Installs mlx-serve v26.11.4+ (if not already installed)
-     - Installs & verifies liblooped_qwen38.dylib (T=3 + LoopCD + BF16 MTP)
-     - Picks 4-bit (~15 GB, <48 GB RAM) or 8-bit (~29 GB, >=48 GB RAM) Qwen3.8-27B
-     - Downloads the 240 MB v3.1 Looped adapter + 810 MB BF16 MTP drafter
-     - Exports ~/.mlx-serve/models/Looped-Qwen3.8-27B and launches http://127.0.0.1:8080
+     (Tip: If macOS says the file is from an unidentified developer,
+      right-click "Install Looped Qwen3.8.command" -> click "Open" -> "Open".)
+  2. Wait for the one-time model download to finish (0 GB if you already
+     downloaded Qwen 3.8 in MLX-Serve!).
+  3. Your web browser will automatically open http://127.0.0.1:11234 so you
+     can start chatting right away!
 
-GitHub: https://github.com/jasontitus/loopedqwen
-Weights: https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B
+Even faster (Terminal one-liner — skips macOS Gatekeeper popups):
+  Open Terminal (Cmd+Space -> type Terminal) and paste:
+    curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
+
+Connecting your favorite AI apps once running:
+  - Browser Chat       : http://127.0.0.1:11234
+  - MLX-Serve Mac App  : Select "Looped-Qwen3.8-27B" from the model menu
+  - Claude Code        : Run `mlx-serve launch claude` in Terminal
+  - Cursor / Cline     : Base URL = http://127.0.0.1:11234/v1
+                         API Key  = local
+                         Model    = Looped-Qwen3.8-27B
+
+Full User Guide: https://github.com/jasontitus/loopedqwen/blob/main/docs/USER_GUIDE.md
 EOF
 
 rm -f "$OUT_DMG"

@@ -33,6 +33,7 @@ CD_OMEGA=""
 PORT="11234"
 HOST="127.0.0.1"
 START_NOW="1"
+OPEN_BROWSER="1"
 SKIP_MODELS="0"
 NO_MTP="0"
 DRY_RUN="0"
@@ -62,6 +63,7 @@ Model & runtime options:
   --port <n>             HTTP server port in mlx-serve mode (default: 11234)
   --host <ip>            HTTP server bind address (default: 127.0.0.1)
   --out <dir>            Pack output directory (default: ~/.mlx-serve/models/Looped-Qwen3.8-27B)
+  --no-browser           Do not automatically open the Web Chat UI in your browser on startup
   --no-start             Install everything & create launcher without starting server/chat now
   --skip-models          Install runtime + plugin + launcher only (skip model/adapter downloads)
   --dry-run              Detect Mac RAM, existing mlx-serve & local Qwen3.8 packs, and exit
@@ -84,6 +86,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="$2"; shift 2 ;;
     --host) HOST="$2"; shift 2 ;;
     --out) PACK_OUT="$2"; shift 2 ;;
+    --no-browser) OPEN_BROWSER="0"; shift ;;
     --no-start) START_NOW="0"; shift ;;
     --skip-models) SKIP_MODELS="1"; START_NOW="0"; shift ;;
     --dry-run) DRY_RUN="1"; shift ;;
@@ -460,6 +463,7 @@ MLX_BIN="$MLX_SERVE_BIN"
 MLX_LIB="$MLX_SERVE_LIB_DIR"
 
 MODE="serve"
+AUTO_BROWSER="\${LOOPED_QWEN_OPEN_BROWSER:-1}"
 EXTRA=()
 while [[ \$# -gt 0 ]]; do
   case "\$1" in
@@ -470,6 +474,7 @@ while [[ \$# -gt 0 ]]; do
     --port) PORT="\$2"; shift 2 ;;
     --host) HOST="\$2"; shift 2 ;;
     --model) PACK_DIR="\$2"; shift 2 ;;
+    --no-browser) AUTO_BROWSER="0"; shift ;;
     *) EXTRA+=("\$1"); shift ;;
   esac
 done
@@ -483,20 +488,43 @@ fi
 if [[ "\$MODE" == "chat" ]]; then
   exec "\$MLX_BIN" run "\$PACK_DIR" "\${EXTRA[@]+\${EXTRA[@]}}"
 else
-  echo "Starting Looped Qwen3.8-27B at http://\$HOST:\$PORT (Web Console + OpenAI / Anthropic / Ollama APIs)..."
+  UI_HOST="\$HOST"
+  [[ "\$UI_HOST" == "0.0.0.0" ]] && UI_HOST="127.0.0.1"
+  echo "=================================================================="
+  echo " Looped Qwen3.8-27B is starting!"
+  echo "  Browser Chat UI     : http://\$UI_HOST:\$PORT"
+  echo "  OpenAI Base URL     : http://\$UI_HOST:\$PORT/v1  (Model: Looped-Qwen3.8-27B)"
+  echo "  Claude Code         : mlx-serve launch claude"
+  echo "=================================================================="
+  if [[ "\$AUTO_BROWSER" == "1" ]] && command -v open >/dev/null 2>&1; then
+    (
+      SRV_PID="\$\$"
+      for _ in \$(seq 1 180); do
+        kill -0 "\$SRV_PID" 2>/dev/null || exit 0
+        if curl -fsS "http://\$UI_HOST:\$PORT/health" >/dev/null 2>&1; then
+          open "http://\$UI_HOST:\$PORT" >/dev/null 2>&1 || true
+          exit 0
+        fi
+        sleep 1
+      done
+    ) &
+  fi
   exec "\$MLX_BIN" --model "\$PACK_DIR" --host "\$HOST" --port "\$PORT" "\${EXTRA[@]+\${EXTRA[@]}}"
 fi
 EOF
 chmod +x "$LAUNCHER"
 ln -sf "$LAUNCHER" "$HOME/.local/bin/looped-qwen"
 
-echo "==> [4/4] Ready! Looped Qwen3.8-27B is installed in mlx-serve:"
-echo "    - Web UI + API server   : $HOME/.local/bin/looped-qwen"
-echo "    - Terminal chat         : $HOME/.local/bin/looped-qwen chat"
-echo "    - Direct mlx-serve CLI  : mlx-serve --model \"$PACK_OUT\" --port $PORT"
-echo "    - Also visible in       : mlx-serve list  &  MLX-Serve.app"
+echo "==> [4/4] Ready! Looped Qwen3.8-27B is installed:"
+echo "    - Browser Chat + API    : $HOME/.local/bin/looped-qwen   (opens http://127.0.0.1:$PORT)"
+echo "    - Terminal Chat         : $HOME/.local/bin/looped-qwen chat"
+echo "    - Claude Code / Codex   : mlx-serve launch claude"
+echo "    - Cursor / Cline URL    : http://127.0.0.1:$PORT/v1  (Model: Looped-Qwen3.8-27B)"
+echo "    - Also available inside : MLX-Serve.app & 'mlx-serve run Looped-Qwen3.8-27B'"
 
 if [[ "$START_NOW" == "1" ]]; then
   echo ""
-  exec "$LAUNCHER" --host "$HOST" --port "$PORT"
+  BROWSER_FLAG=()
+  [[ "$OPEN_BROWSER" == "0" ]] && BROWSER_FLAG=(--no-browser)
+  exec "$LAUNCHER" --host "$HOST" --port "$PORT" "${BROWSER_FLAG[@]+${BROWSER_FLAG[@]}}"
 fi

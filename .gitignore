@@ -3,6 +3,7 @@
 /*
 !/.gitignore
 !/README.md
+!/CHANGELOG.md
 !/HANDOFF.md
 !/env.sh
 !/install_mac.sh
