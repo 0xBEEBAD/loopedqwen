@@ -51,10 +51,12 @@ Two key follow-ups unlocked another jump — especially at `T=3`:
 ### Post 5 — Download & Run It Today (HF + `mlx-serve` & `vLLM` Plugins)
 Everything is open-source (Apache 2.0). Because base `Qwen3.8-27B` stays 100% frozen, the download is a **`~1.0 GB` drop-in overlay** (`240 MB` loop adapter + `810 MB` calibrated BF16 MTP) — and both **`mlx-serve` (`v26.11.4+`)** and **`vLLM` (`v0.34+`)** load it as a standalone plugin with zero engine forks:
 
+- **Apple Silicon Mac (1-line installer — reuses Homebrew `mlx-serve` & existing `Qwen3.8` weights, auto-opens Web UI):**
+  `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash` *(or grab `Looped-Qwen3.8-Mac-Installer.dmg` on [Releases](https://github.com/jasontitus/loopedqwen/releases/latest))*
+- **NVIDIA CUDA GPUs (`vLLM` — 1-line auto-installer or 2-line `pip`, auto-downloads `v3.1` adapter):**
+  `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash`
 - **HuggingFace Weights:** https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B
-- **`mlx-serve` Plugin (Apple Silicon + BF16 MTP):** `mlx-serve plugin install liblooped_qwen38.dylib --yes`
-- **`vLLM` Plugin (CUDA / H200, defaults to `T=3 + LoopCD ω=0.15`):** `pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"`
-- **Training, WY-scan & Eval Repo:** https://github.com/jasontitus/loopedqwen
+- **User Guide & Training Repo:** https://github.com/jasontitus/loopedqwen
 
 ---
 
@@ -121,7 +123,7 @@ At `T=2`, extrapolating $(m_1 - m_0)$ mixes early pass-0 representation formatti
 ---
 
 ### Try It Locally or on GPUs (Apache 2.0)
+- **Apple Silicon Mac (1 command — Browser Chat, `MLX-Serve.app`, Claude Code, Cursor):** `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash` *(or `Looped-Qwen3.8-Mac-Installer.dmg` on [GitHub Releases](https://github.com/jasontitus/loopedqwen/releases/latest))*
+- **NVIDIA CUDA GPUs (`vLLM` — defaults to `T=3 + LoopCD ω=0.15`, auto-downloads `v3.1` adapter):** `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash`
 - **HuggingFace (`~1.0 GB` drop-in overlay — `v3` + `v3.1` + BF16 MTP):** https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B
-- **`mlx-serve` Plugin (Apple Silicon zero-copy loop + BF16 MTP; `LoopCD` upstream in [`ddalcu/mlx-serve#1348`](https://github.com/ddalcu/mlx-serve/pull/1348)):** `mlx-serve plugin install liblooped_qwen38.dylib --yes`
-- **`vLLM` Plugin (CUDA / H200 native plugin — defaults to `T=3 + LoopCD ω=0.15`):** `pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"`
-- **GitHub (Training, Log-Space WY Chunk Scan, `LoopCD` & Raw Eval JSONLs):** https://github.com/jasontitus/loopedqwen
+- **GitHub (Everyday AI User Guide, Training, Log-Space WY Scan, & Eval JSONLs):** https://github.com/jasontitus/loopedqwen
