@@ -26,7 +26,7 @@ const compiled = kit.bases.blocks.compiled;
 pub const config = @import("config.zig");
 const mtp = @import("mtp.zig");
 
-pub const version = "0.3.0";
+pub const version = "0.3.1";
 
 pub const plugin = kit.sdk.Plugin{
     .name = "looped_qwen38",
@@ -38,6 +38,18 @@ pub const plugin = kit.sdk.Plugin{
             .kind = .number,
             .default = "",
             .help = "Override recurrent core passes T (1, 2, or 3); empty uses config.json looped_qwen.num_passes",
+        },
+        .{
+            .name = "LOOPED_QWEN38_CD_OMEGA",
+            .kind = .number,
+            .default = "",
+            .help = "Override LoopCD-Hidden extrapolation weight omega (default 0.15 when T>=3, 0.0 when T<3)",
+        },
+        .{
+            .name = "LOOPED_QWEN38_CD_REF",
+            .kind = .text,
+            .default = "",
+            .help = "Override LoopCD-Hidden reference pass ('prev' for m_{T-2} or 'first' for m_0)",
         },
     },
 };
@@ -625,7 +637,27 @@ const LoopedDense = struct {
         head: Linear,
         mtp_pre_norm: bool = true,
         has_mtp: bool = false,
+        loop_cd_omega: f32 = 0.0,
+        loop_cd_ref_first: bool = false,
+        loop_cd_rms_match: bool = true,
     };
+
+    fn applyLoopCd(g: *Graph, final: Array, ref_arr: Array, omega: f32, rms_match: bool) !Array {
+        var t = g.scope();
+        defer t.deinit();
+        const dt = ops.dtype(final);
+        const mf = try t.astype(final, .float32);
+        const rf = try t.astype(ref_arr, .float32);
+        var h_cd = try t.add(mf, try t.mulScalar(try t.sub(mf, rf), omega));
+        if (rms_match) {
+            const axis: c_int = @as(c_int, @intCast(ops.shape(mf).len)) - 1;
+            const eps = try t.scalar(1e-6, .float32);
+            const src_rms = try t.sqrt(try t.add(try t.mean(try t.mul(h_cd, h_cd), axis, true), eps));
+            const ref_rms = try t.sqrt(try t.add(try t.mean(try t.mul(mf, mf), axis, true), eps));
+            h_cd = try t.mul(h_cd, try t.div(ref_rms, src_rms));
+        }
+        return g.keep(try t.astype(h_cd, dt));
+    }
 
     fn runLayer(
         L: *const DenseLayer,
@@ -689,8 +721,12 @@ const LoopedDense = struct {
 
         if (n_extra > 0) {
             const ws = &(w.workspace_entry orelse return error.MissingWeight);
+            const m0 = try g.keep(h);
+            defer g.drop(m0);
             var m_prev = try g.keep(h);
             defer g.drop(m_prev);
+            var m_penult: ?Array = null;
+            defer if (m_penult) |mp| g.drop(mp);
             for (0..n_extra) |p_idx| {
                 const h_in = try ws.forward(p_idx, g, anchor, m_prev);
                 g.drop(h);
@@ -710,9 +746,22 @@ const LoopedDense = struct {
                     try runLayer(L, slot, total_slots, &c, g, &run, &h, &carried, null);
                     slot += 1;
                 }
+                if (p_idx + 1 == n_extra) {
+                    m_penult = try g.keep(m_prev);
+                }
                 const old_mp = m_prev;
                 m_prev = try g.keep(h);
                 g.drop(old_mp);
+            }
+            if (w.loop_cd_omega != 0.0) {
+                if (carried) |old| {
+                    g.drop(old);
+                    carried = null;
+                }
+                const ref_arr = if (w.loop_cd_ref_first) m0 else (m_penult orelse m0);
+                const h_cd = try applyLoopCd(g, h, ref_arr, w.loop_cd_omega, w.loop_cd_rms_match);
+                g.drop(h);
+                h = h_cd;
             }
         }
 
@@ -1335,10 +1384,13 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
         .head = head,
         .mtp_pre_norm = lp.mtp_pre_norm,
         .has_mtp = c.has_mtp,
+        .loop_cd_omega = lp.loop_cd_omega,
+        .loop_cd_ref_first = lp.loop_cd_ref_first,
+        .loop_cd_rms_match = lp.loop_cd_rms_match,
     };
 
-    kit.log.info("[looped_qwen38] loaded v3 recurrent adapter: T={d}, core={d}..{d}, cache_slots={d}, mtp={}\n", .{
-        lp.num_passes, lp.core_start, lp.core_end, c.cacheLayers(), c.has_mtp,
+    kit.log.info("[looped_qwen38] loaded v3.1 recurrent adapter: T={d}, core={d}..{d}, cache_slots={d}, mtp={}, cd_omega={d:.3}\n", .{
+        lp.num_passes, lp.core_start, lp.core_end, c.cacheLayers(), c.has_mtp, lp.loop_cd_omega,
     });
     return m;
 }
@@ -1550,7 +1602,7 @@ pub fn conformanceFixture(a: std.mem.Allocator) !kit.sdk.fixture.Fixture {
         \\ "full_attention_interval":4,"linear_num_key_heads":1,"linear_num_value_heads":2,"linear_key_head_dim":32,
         \\ "linear_value_head_dim":32,"linear_conv_kernel_dim":4,"max_position_embeddings":4096,"hidden_act":"silu",
         \\ "rope_parameters":{"rope_type":"default","rope_theta":10000000,"partial_rotary_factor":0.25}},
-        \\ "looped_qwen":{"core_start":1,"core_end":3,"num_passes":2,"lora_alpha":32.0,"coda_lora_layers":1,"mtp_pre_norm":false}}
+        \\ "looped_qwen":{"core_start":1,"core_end":3,"num_passes":2,"lora_alpha":32.0,"coda_lora_layers":1,"mtp_pre_norm":false,"loop_cd_omega":0.15}}
         },
         .{ .name = "generation_config.json", .bytes = "{\"temperature\":0.6}" },
         .{ .name = "tokenizer.json", .bytes = try kit.sdk.byte_tokenizer.json(a, &specials) },

@@ -31,6 +31,9 @@ pub const LoopConfig = struct {
     coda_lora_layers: u32 = 12,
     lora_alpha: f32 = 32.0,
     mtp_pre_norm: bool = true,
+    loop_cd_omega: f32 = 0.0,
+    loop_cd_ref_first: bool = false,
+    loop_cd_rms_match: bool = true,
 };
 
 pub const Config = struct {
@@ -190,6 +193,31 @@ fn readEnvPasses() ?u32 {
     return null;
 }
 
+fn readEnvCdOmega() ?f32 {
+    inline for (.{ "LOOPED_QWEN38_CD_OMEGA", "LOOPED_QWEN_CD_OMEGA" }) |name| {
+        if (std.c.getenv(name)) |raw| {
+            const s = std.mem.span(raw);
+            if (s.len > 0) {
+                if (std.fmt.parseFloat(f32, s) catch null) |v| {
+                    if (std.math.isFinite(v)) return v;
+                }
+            }
+        }
+    }
+    return null;
+}
+
+fn readEnvCdRefFirst() ?bool {
+    inline for (.{ "LOOPED_QWEN38_CD_REF", "LOOPED_QWEN_CD_REF" }) |name| {
+        if (std.c.getenv(name)) |raw| {
+            const s = std.mem.span(raw);
+            if (std.mem.eql(u8, s, "first") or std.mem.eql(u8, s, "0")) return true;
+            if (std.mem.eql(u8, s, "prev") or std.mem.eql(u8, s, "penult")) return false;
+        }
+    }
+    return null;
+}
+
 fn parseLoop(root: std.json.ObjectMap, cfg: std.json.ObjectMap, n_layers: u32) ?LoopConfig {
     var lp: LoopConfig = .{
         .num_passes = 2,
@@ -199,6 +227,7 @@ fn parseLoop(root: std.json.ObjectMap, cfg: std.json.ObjectMap, n_layers: u32) ?
         .lora_alpha = 32.0,
         .mtp_pre_norm = true,
     };
+    var has_explicit_omega = false;
     const lobj_val = field(root, "looped_qwen") orelse field(cfg, "looped_qwen");
     if (lobj_val) |lv| {
         if (lv != .object) return null;
@@ -209,8 +238,23 @@ fn parseLoop(root: std.json.ObjectMap, cfg: std.json.ObjectMap, n_layers: u32) ?
         if (int(field(lo, "coda_lora_layers"))) |v| lp.coda_lora_layers = v;
         if (float(field(lo, "lora_alpha"))) |v| lp.lora_alpha = @floatCast(v);
         if (boolean(field(lo, "mtp_pre_norm"))) |v| lp.mtp_pre_norm = v;
+        if (float(field(lo, "loop_cd_omega"))) |v| {
+            lp.loop_cd_omega = @floatCast(v);
+            has_explicit_omega = true;
+        }
+        if (field(lo, "loop_cd_ref")) |rv| if (rv == .string) {
+            if (std.mem.eql(u8, rv.string, "first")) lp.loop_cd_ref_first = true;
+            if (std.mem.eql(u8, rv.string, "prev")) lp.loop_cd_ref_first = false;
+        };
+        if (boolean(field(lo, "loop_cd_rms_match"))) |v| lp.loop_cd_rms_match = v;
     }
     if (readEnvPasses()) |override_t| lp.num_passes = override_t;
+    if (!has_explicit_omega) {
+        lp.loop_cd_omega = if (lp.num_passes >= 3) 0.15 else 0.0;
+    }
+    if (readEnvCdOmega()) |om| lp.loop_cd_omega = om;
+    if (readEnvCdRefFirst()) |rf| lp.loop_cd_ref_first = rf;
+    if (lp.num_passes <= 1) lp.loop_cd_omega = 0.0;
     if (lp.num_passes == 0 or lp.num_passes > 8) return null;
     if (lp.core_end <= lp.core_start or lp.core_end > n_layers) return null;
     return lp;

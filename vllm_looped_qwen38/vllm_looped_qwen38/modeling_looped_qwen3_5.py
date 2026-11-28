@@ -82,12 +82,69 @@ class LoopedRuntimeConfig:
     loop_cd_rms_match: bool = True
 
 
+DEFAULT_HF_ADAPTER_REPO = "sliderforthewin/Looped-Qwen3.8-27B"
+_HF_VARIANT_PATHS = {
+    "auto": ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"),
+    "v3.1": ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"),
+    "v3": ("ckpt_final.safetensors", "ckpt_final.json"),
+}
+
+
+def resolve_adapter_checkpoint(ckpt_spec: Optional[str]) -> Optional[str]:
+    """Resolve `VLLM_LOOPED_CKPT` (local path, 'v3.1'/'v3' shorthand, 'org/repo:file',
+    or None -> auto-download `v3.1/ckpt_200.safetensors` from HuggingFace Hub unless offline).
+    """
+    raw = (ckpt_spec or "").strip()
+    if raw.lower() in ("none", "zero", "off", "false", "0"):
+        return None
+    if not raw:
+        if (
+            os.environ.get("HF_HUB_OFFLINE") == "1"
+            or os.environ.get("VLLM_LOOPED_NO_AUTO_DOWNLOAD") == "1"
+        ):
+            return None
+        raw = "v3.1"
+
+    cand = Path(raw).expanduser()
+    if cand.is_file():
+        return str(cand.resolve())
+
+    repo_id: Optional[str] = None
+    ckpt_rel: Optional[str] = None
+    meta_rel: Optional[str] = None
+    if raw in _HF_VARIANT_PATHS:
+        repo_id = os.environ.get("VLLM_LOOPED_HF_REPO", DEFAULT_HF_ADAPTER_REPO)
+        ckpt_rel, meta_rel = _HF_VARIANT_PATHS[raw]
+    elif raw == DEFAULT_HF_ADAPTER_REPO:
+        repo_id = DEFAULT_HF_ADAPTER_REPO
+        ckpt_rel, meta_rel = _HF_VARIANT_PATHS["v3.1"]
+    elif ":" in raw and not cand.exists():
+        repo_id, ckpt_rel = raw.split(":", 1)
+        if ckpt_rel.endswith(".safetensors"):
+            meta_rel = ckpt_rel[: -len(".safetensors")] + ".json"
+
+    if repo_id and ckpt_rel:
+        from huggingface_hub import hf_hub_download
+
+        logger.info("Fetching Looped Qwen3.8 adapter %s:%s from HuggingFace Hub...", repo_id, ckpt_rel)
+        local_ckpt = hf_hub_download(repo_id=repo_id, filename=ckpt_rel)
+        if meta_rel:
+            try:
+                hf_hub_download(repo_id=repo_id, filename=meta_rel)
+            except Exception:
+                pass
+        return local_ckpt
+
+    return raw
+
+
 def resolve_loop_config(
     vllm_config: VllmConfig,
     *,
     default_core_start: int = 24,
     default_core_end: int = 40,
     default_coda_lora_layers: int = 12,
+    auto_download_default: bool = True,
 ) -> LoopedRuntimeConfig:
     hf_cfg = vllm_config.model_config.hf_config
     text_cfg = vllm_config.model_config.hf_text_config
@@ -99,7 +156,12 @@ def resolve_loop_config(
     if not isinstance(raw, dict):
         raw = dict(raw)
 
-    ckpt_path = os.environ.get("VLLM_LOOPED_CKPT") or raw.get("ckpt_path")
+    raw_ckpt = os.environ.get("VLLM_LOOPED_CKPT") or raw.get("ckpt_path")
+    if raw_ckpt is None and not auto_download_default:
+        ckpt_path = None
+    else:
+        ckpt_path = resolve_adapter_checkpoint(raw_ckpt)
+
     meta: dict = {}
     if ckpt_path:
         mp = Path(ckpt_path).with_suffix(".json")
@@ -374,9 +436,13 @@ class LoopedQwen3_5Model(Qwen3_5Model):
             return
         if self._loop_adapters_loaded and ckpt_override is None:
             return
-        ckpt_path = ckpt_override or self.loop_cfg.ckpt_path
-        if ckpt_override:
-            self.loop_cfg.ckpt_path = ckpt_override
+        ckpt_path = (
+            resolve_adapter_checkpoint(ckpt_override)
+            if ckpt_override is not None
+            else self.loop_cfg.ckpt_path
+        )
+        if ckpt_override is not None:
+            self.loop_cfg.ckpt_path = ckpt_path
         if not ckpt_path:
             logger.warning(
                 "LoopedQwen3_5Model running with num_passes=%d but no VLLM_LOOPED_CKPT set; "

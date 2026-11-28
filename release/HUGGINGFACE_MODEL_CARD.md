@@ -67,40 +67,33 @@ All Thinking suites use official `Qwen/Qwen3.8-27B` parameters (`temperature=1.0
 | `model-mtp.safetensors` | `810 MB` | Calibrated 15-tensor BF16 native Qwen3.8 MTP speculative drafter | `e058c2481ca8b8fcad2b08b96022d6b6b50254acfcfd47efdb9ea2001fa5b77a` |
 | `v3.1/ckpt_200.safetensors` | `240 MB` | **`v3.1` stop-guard checkpoint** (`--lam-stop 0.50` + token effort buckets; recovers `+3/18` regressed GPQA items while keeping `6/6` anchors) | `f2f8e31f596384ce7ce04aba43aac76d0215a3db48dd9e9393b0cf42fd1ec1f6` |
 | `v3.1/ckpt_200.json` | `<1 KB` | `v3.1` `LoopConfig` metadata | `01e3d0977358d94aa873de978c93c2cde40e03293b8e870198fc62dff06801fb` |
-| `liblooped_qwen38.dylib` | `1.7 MB` | **Prebuilt macOS arm64 `mlx-serve` plugin** (`v0.3.0`, built against `mlx-serve v26.11.4` kit) | `34395e04c2a430f4799facb1c581bb4001c67028b109e36292a3b6c4a548aaca` |
+| `liblooped_qwen38.dylib` | `1.7 MB` | **Prebuilt macOS arm64 `mlx-serve` plugin** (`v0.3.1` with `LoopCD-Hidden` + `BF16 MTP`, built against `mlx-serve v26.11.4` kit) | `de5cc74cd685f861e96d57d4593774fe3a301d0ec38ab4ac2bd8448b23acec8c` |
 | `export_mlx_serve_pack.py` | `4 KB` | Zero-copy symlinked pack exporter for `mlx-serve` | *(script)* |
 
 ---
 
-## Quickstart 1: Apple Silicon (`mlx-serve` Plugin)
+## Quickstart 1: Apple Silicon (`mlx-serve` — One-Line Installer)
+
+Works seamlessly with Homebrew `mlx-serve` (`brew install ddalcu/mlx-serve/mlx-serve`), `MLX-Serve.app`, or fresh Macs — and **automatically reuses any `Qwen3.8-27B` already in `~/.mlx-serve/models/` or `~/.cache/huggingface/hub/` (`0 GB` base re-download)**:
 
 ```bash
-# 1. Install the standalone LoopedQwen38 dylib plugin into stock mlx-serve (v26.11.4+)
-mlx-serve plugin install liblooped_qwen38.dylib --yes
-# (Ensure external plugins are enabled in ~/.mlx-serve/plugins.json: {"enabled": true})
-
-# 2. Export a zero-copy symlinked pack over your local Qwen3.8-27B-8bit directory
-python export_mlx_serve_pack.py \
-  --base-model /path/to/Qwen3.8-27B-8bit \
-  --checkpoint ckpt_final.safetensors \
-  --mtp model-mtp.safetensors \
-  --num-passes 2 \
-  --out ./looped_qwen38_pack
-
-# 3. Serve at T=2 (or override num_passes to 1, 2, or 3 at launch)
-mlx-serve --model "$PWD/looped_qwen38_pack" \
-  --host 127.0.0.1 --port 11234 --max-concurrent 24 --timeout 28800
+curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash
 ```
 
-## Quickstart 2: NVIDIA CUDA GPUs (`vLLM` Plugin)
+Once installed, run `mlx-serve run Looped-Qwen3.8-27B`, `mlx-serve serve`, or select `Looped-Qwen3.8-27B` directly inside `MLX-Serve.app`.
 
-No fork of `vLLM` required — `vllm-looped-qwen38` registers automatically via `vllm.general_plugins`:
+*(Want pure Python `mlx-lm` with no `mlx-serve` binary? Run `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash -s -- --python`.)*
+
+## Quickstart 2: NVIDIA CUDA GPUs (`vLLM` — 1-Line Auto-Installer or 2-Line `pip`)
+
+No fork of `vLLM` required — `vllm-looped-qwen38` registers automatically via `vllm.general_plugins` and **auto-downloads `v3.1/ckpt_200.safetensors` from HuggingFace**:
 
 ```bash
-pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
+# Option A: One-line CUDA installer (auto-detects VRAM: BF16 on 80GB+, FP8 on 48GB / 2x24GB)
+curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash
 
-# Defaults to T=3 + LoopCD-Hidden (omega=0.15, ref="prev")
-VLLM_LOOPED_CKPT=/path/to/v3.1/ckpt_200.safetensors \
+# Option B: Existing vLLM environment (2 commands — defaults to T=3 + LoopCD omega=0.15)
+pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
 vllm serve Qwen/Qwen3.8-27B \
   --hf-overrides '{"architectures": ["LoopedQwen3_5ForCausalLM"]}' \
   --dtype bfloat16 \

@@ -1,24 +1,37 @@
-# `vllm-looped-qwen38`: Native vLLM CUDA Plugin for Looped Qwen3.8-27B
+# `vllm-looped-qwen38` — Zero-Fork CUDA `vLLM` Plugin
 
-Serves **Looped Qwen3.8-27B** (`gated_workspace` recurrent depth `T ∈ {1, 2, 3, 4}`) on NVIDIA GPUs inside upstream **vLLM** (`v0.34+`) with:
-- **Zero base weight duplication:** Core passes `p = 1..T-1` share the frozen pass-0 weights by reference (0 extra GB of base weights; compatible with BF16 and FP8).
-- **Native hybrid KV + FlashLinearAttention GatedDeltaNet state caching:** Every pass `p` registers a distinct layer prefix so vLLM's V1 Hybrid Cache Manager allocates independent KV & GDN states per pass with full continuous batching (`B=64+`) and CUDA Graphs.
-- **Pre-folded pass gates & LoRAs:** `(pass_delta, rem_delta)` and `(g_state, g_mix, gamma, delta_kappa)` are pre-folded once at load time so `forward()` has zero dynamic indexing.
-- **Zero-overhead `LoopCD-Hidden` (`arXiv:2610.02185`):** Defaults to `T=3` (`96` effective layers) with `LoopCD-Hidden` (`omega=0.15`, `ref="prev"`, RMS-matched at `L40`; `0` extra FLOPs, `0` extra cache), plus live CUDA-Graph-safe hot-swapping via `vllm_looped_qwen38.worker_ext.LoopedWorkerExtension`.
+Standalone `vllm.general_plugins` package for **Looped Qwen3.8-27B** (`LoopedQwen3_5ForCausalLM` / `LoopedQwen3_5ForConditionalGeneration`) and **Looped Qwen3.8-Flash-Next** (`LoopedQwen4ExpForCausalLM` / `LoopedQwen4ExpForConditionalGeneration`).
 
-## Quick Start
+- **Zero base-weight duplication:** Extra recurrent passes share pass-0 projections by reference (`0` extra GB of trunk weights; works cleanly with BF16, FP8, and quantized weights).
+- **Auto-downloaded `240 MB` `v3.1` adapter:** When `VLLM_LOOPED_CKPT` is unset, `vllm_looped_qwen38` automatically downloads `v3.1/ckpt_200.safetensors` + `v3.1/ckpt_200.json` from [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) via `huggingface_hub`.
+- **Native V1 Hybrid KV + GatedDeltaNet Cache + `LoopCD-Hidden`:** Defaults to `T=3` with `LoopCD-Hidden` (`omega=0.15, ref="prev", rms_match=True`), full continuous batching, prefix caching, and CUDA Graphs.
+
+## 2-Command Quickstart (NVIDIA GPU)
 
 ```bash
-pip install -e ./vllm_looped_qwen38
+pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
 
-# Serve Qwen/Qwen3.8-27B with the default T=3 + LoopCD (omega=0.15, ref="prev") profile:
-VLLM_LOOPED_CKPT=/workspace/runs/v31_recovery/ckpt_200.safetensors \
+# 80 GB+ GPU (H100 / H200 / A100-80GB) — BF16:
 vllm serve Qwen/Qwen3.8-27B \
-  --hf-overrides '{"architectures": ["LoopedQwen3_5ForCausalLM"]}' \
+  --hf-overrides '{"architectures":["LoopedQwen3_5ForCausalLM"]}' \
   --dtype bfloat16 \
-  --max-model-len 32768 \
-  --port 8000
-
-# Optional overrides (e.g. RAM-constrained T=2 unguided profile):
-#   VLLM_LOOPED_NUM_PASSES=2 VLLM_LOOPED_CD_OMEGA=0.0
+  --max-model-len 81920
 ```
+
+For **48 GB GPUs** (`L40S`, `RTX 6000 Ada`, `A6000`) or **2×24 GB GPUs** (`2× RTX 4090` with `--tensor-parallel-size 2`), use the official FP8 base checkpoint:
+
+```bash
+vllm serve Qwen/Qwen3.8-27B-FP8 \
+  --hf-overrides '{"architectures":["LoopedQwen3_5ForCausalLM"]}' \
+  --max-model-len 65536
+```
+
+## Runtime Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `VLLM_LOOPED_CKPT` | `v3.1` *(auto-downloaded)* | `"v3.1"`, `"v3"`, `"org/repo:path.safetensors"`, `/local/path/ckpt.safetensors`, or `"none"` (zero-init `T=1` identity) |
+| `VLLM_LOOPED_NUM_PASSES` | `3` | Recurrent core passes `T` (`1`, `2`, `3`, or `4`) |
+| `VLLM_LOOPED_CD_OMEGA` | `0.15` *(when `T>=3`)* | `LoopCD-Hidden` extrapolation weight (`0.0` disables) |
+| `VLLM_LOOPED_CD_REF` | `prev` | `"prev"` (`m_{T-2}`) or `"first"` (`m_0`) |
+| `VLLM_LOOPED_CD_RMS_MATCH` | `1` | Per-token RMS matching to `m_{T-1}` (`1` or `0`) |

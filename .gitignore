@@ -5,6 +5,9 @@
 !/README.md
 !/HANDOFF.md
 !/env.sh
+!/install_mac.sh
+!/install_cuda.sh
+!/requirements.txt
 !/looped_qwen38.py
 !/looped_qwen38_flash.py
 !/qwen4_exp_mlx.py
@@ -18,6 +21,7 @@
 !/scripts/
 /scripts/*
 !/scripts/*.py
+!/scripts/*.sh
 !/archive/
 /archive/*
 !/archive/gate4_cotret_300/
@@ -41,11 +45,17 @@
 !/plugins/looped_qwen38/
 /plugins/looped_qwen38/*
 !/plugins/looped_qwen38/README.md
+!/plugins/looped_qwen38/build_from_source.sh
 !/plugins/looped_qwen38/build.zig
 !/plugins/looped_qwen38/build.zig.zon
 !/plugins/looped_qwen38/config.zig
 !/plugins/looped_qwen38/mtp.zig
 !/plugins/looped_qwen38/plugin.zig
+!/docker/
+/docker/*
+!/docker/vllm_looped/
+/docker/vllm_looped/*
+!/docker/vllm_looped/Dockerfile
 !/vllm_looped_qwen38/
 /vllm_looped_qwen38/__pycache__/
 /vllm_looped_qwen38/**/__pycache__/
