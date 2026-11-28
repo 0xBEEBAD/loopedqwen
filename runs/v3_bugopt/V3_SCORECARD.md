@@ -124,3 +124,22 @@ Zero-training scaling sweep on `stage2_rlvr/ckpt_final.safetensors` (`--max-trai
 2. **Why `v3` Lost on `GPQA` & `Direct` Under Fixed `\omega` (and How `v3.1` + Thinking-Gated `\omega` Fixes Both):**
    - On `Direct` (`thinking=False`), unguided `T=2` is already `+1.8 pp` above `T=1`; gating `\omega = 0` when `thinking=False` eliminates the `-1.8 pp` Direct loss at zero cost.
    - On `GPQA`, extrapolating `v3`'s `(m_1 - m_0)` amplified `v3`'s `≤4k`-SFT `</think>` brevity bias (`3,649 → 3,154` tok). Evaluating `LoopCD` on `v3.1` (which explicitly removes `v3`'s premature `</think>` stopping) + gentler `\omega = 0.15` (`ref="prev"`) at higher depths (`T=3, 4`) prevents overshooting long `AIME`/`GPQA` chains.
+
+---
+
+## 7. `v3.1` (`ckpt_200`) + `T=2..4` `LoopCD-Hidden` Verification vs. Stock `Qwen3.8-27B` (`vllm_eval_v31` — Complete)
+
+> **Zero-Restart Hot-Swap CUDA-Graph Evaluation (`worker_ext.py` + `scripts/vllm_verify_v31.py`):**
+> Selected `runs/v31_recovery/ckpt_200.safetensors` in a 3-way checkpoint tournament (`ckpt_200` `82.24%` composite vs. `ckpt_300` `82.04%` vs. `ckpt_400`), then evaluated `ckpt_200` across **`T=2` (`80L`, `64k` cap, `ω ∈ {0, 0.25}` `ref="first"`)**, **`T=3` (`96L`, `24k` cap, `ω ∈ {0, 0.15}` `ref="prev"`)**, and **`T=4` (`112L`, `24k` cap, `ω = 0`)** head-to-head against unmodified **Stock `Qwen/Qwen3.8-27B` (`T=1`)**. All evaluation pods (`uky0w59stmcqnt`) self-terminated cleanly (`pods == []`, `currentSpendPerHr == 0`). Full review in [V31_AND_LOOPCD_REVIEW.md](../../docs/V31_AND_LOOPCD_REVIEW.md) and item-level artifacts in `runs/v3_bugopt/vllm_eval_v31/scoreboard_uncapped.json`.
+
+| Benchmark | Stock `T=1` (`24k` / `64k`) | `v3.1` `T=2` (`ω=0`) | **`v3.1` `T=2 + LoopCD`** (`ω=0.25`) | `v3.1` `T=3` (`ω=0`) | **`v3.1` `T=3 + LoopCD`** (`ω=0.15`) | `v3.1` `T=4` (`ω=0`) | Paired Outcome vs. Stock `T=1` |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **LiveCodeBench v6 (`n=60` strat.)** | `56.7%` / `73.3%` (`24,630`t) | **`75.0%` / `85.0%` (`51/60`, `12,052`t) 🏆** | — | — | — | — | **`+18.3 pp` @ `24k` (`+11 / 0`); `+11.7 pp` @ `64k` (`+9 / -2`, `2.0×` fewer tok)** |
+| **LiveCodeBench v6 (`sub40`)** | `55.0%` / `65.0%` (`27,374`t) | `70.0%` / **`85.0%` (`34/40`, `14,381`t) 🏆** | `75.0%` (`30/40`, `8,770`t) | `67.5%` (`27/40`, `9,190`t) | **`77.5%` (`31/40`, `8,917`t) 🏆** | — | **`+22.5 pp` @ `24k` (`T=3+CD`, `+9 / 0`); `+20.0 pp` @ `64k` (`T=2`, `+8 / 0`)** |
+| **AIME 2024 (`n=30` full)** | `83.3%` / `86.7%` (`18,679`t) | `83.3%` (`25/30`, `10,471`t) | **`93.3%` (`28/30`, `9,009`t) 🏆** | `86.7%` (`26/30`, `9,788`t) | `86.7%` (`26/30`, `9,635`t) | — | **`+10.0 pp` @ `24k` (`+3 / 0`); `+6.6 pp` @ `64k` (`+2 / 0`, `2.1×` fewer tok)** |
+| **AIME 2025 (`n=30` full)** | `73.3%` / `90.0%` (`19,021`t) | `80.0%` / `83.3%` (`15,543`t) | `83.3%` (`25/30`, `9,864`t) | `86.7%` (`26/30`, `9,137`t) | **`90.0%` (`27/30`, `9,957`t) 🏆** | `83.3%` (`25/30`, `10,290`t) | **`+16.7 pp` @ `24k` (`+6 / -1`); ties `64k`/`80k` Stock in `1.9×` fewer tok** |
+| **HumanEval+ Direct (`n=164`)** | `79.9%` (`131/164`, `255`t) | **`80.5%` (`132/164`, `237`t) 🏆** | **`80.5%` (`132/164`, `237`t) 🏆** | — | — | — | **`+0.6 pp` (`+4 / -3`, `ω=0` on Direct)** |
+| **MMLU-Pro (`n=100` strat.)** | `86.0%` / `87.0%` (`4,030`t) | **`87.0%` (`87/100`, `1,523`t) 🏆** | `86.0%` (`86/100`, `1,230`t) | — | — | — | **`+1.0 pp` @ `24k`; ties `64k` Stock in `2.6×` fewer tok** |
+| **HumanEvalFix (`n=164` full)** | `98.2%` / `98.8%` (`2,289`t) | `95.7%` (`157/164`, `320`t) | `95.1%` (`156/164`, `297`t) | `95.1%` (`156/164`, `369`t) | `94.5%` (`155/164`, `350`t) | **`96.3%` (`158/164`, `305`t) 🏆** | **`-1.9 pp` @ `24k` / `-2.5 pp` @ `64k` (`T=4`) in `7.5×` fewer tok** |
+| **GPQA Diamond (`n=198` full)** | `80.8%` / `86.4%` (`17,085`t) | **`80.8%` (`160/198`, `4,740`t)** | — | — | — | — | **Exact tie @ `24k` (`+13 / -13`, `3.6×` fewer tok); `-5.6 pp` @ `64k`** |
+| **GPQA Gate-50 (`n=50`)** | `86.0%` / `94.0%` (`17,250`t) | `80.0%` (`40/50`, `5,427`t) | `76.0%` (`38/50`, `5,564`t) | `68.0%` (`34/50`, `5,488`t) | `80.0%` (`40/50`, `5,529`t) | **`82.0%` (`41/50`, `5,077`t) 🏆** | **Scales `80.0% (T=2) → 82.0% (T=4)`; `ω=0.15` restores `+12.0 pp` at `T=3`** |

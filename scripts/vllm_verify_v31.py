@@ -413,15 +413,17 @@ def run_worker_t2(
     assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
 
     ckpts = {
-        f"ckpt_{s}": str((ckpt_dir / f"ckpt_{s}.safetensors").resolve())
-        for s in (200, 300, 400)
+        "ckpt_200": str((ckpt_dir / "ckpt_200.safetensors").resolve()),
     }
-    for k, p in ckpts.items():
-        assert Path(p).exists(), f"Missing {k} at {p}"
+    for s in (300, 400):
+        p = ckpt_dir / f"ckpt_{s}.safetensors"
+        if p.exists():
+            ckpts[f"ckpt_{s}"] = str(p.resolve())
+    assert Path(ckpts["ckpt_200"]).exists(), f"Missing ckpt_200 at {ckpts['ckpt_200']}"
 
-    cap_tokens = 65536
-    max_model_len = 69632
-    max_num_seqs = 48
+    cap_tokens = 24576
+    max_model_len = 28672
+    max_num_seqs = 64
 
     tok = AutoTokenizer.from_pretrained(model_id)
     llm = LLM(
@@ -430,7 +432,7 @@ def run_worker_t2(
             "architectures": ["LoopedQwen3_5ForCausalLM"],
             "looped_qwen": {"num_passes": 2, "loop_cd_omega": 0.0, "loop_cd_ref": "first"},
         },
-        worker_extension_cls="vllm_looped_qwen38.worker_ext:LoopedWorkerExtension",
+        worker_extension_cls="vllm_looped_qwen38.worker_ext.LoopedWorkerExtension",
         dtype="bfloat16",
         max_model_len=max_model_len,
         gpu_memory_utilization=0.97,
@@ -479,52 +481,57 @@ def run_worker_t2(
         },
     }
 
-    tourn_results: Dict[str, Any] = {}
-    reg_set = set(GPQA_REG_INDICES)
-    for cname in ("ckpt_200", "ckpt_300", "ckpt_400"):
-        tag_c = f"{cname}_T2"
-        llm.collective_rpc("reload_loop_adapters", args=(ckpts[cname],))
-        llm.collective_rpc("set_loop_cd_omega", args=(0.0,))
-        sums = run_suite_group(
-            llm=llm, tok=tok, tag=tag_c, T=2, suites=stage_a_suites,
-            max_model_len=max_model_len, max_num_seqs=max_num_seqs,
-            out_dir=out_dir, api=api, hf_repo=hf_repo, hf_out_prefix=hf_out_prefix,
-        )
-        gpqa_rows = load_rows_map(out_dir / f"gpqa_gate50_{tag_c}.jsonl")
-        reg_ok = sum(bool(gpqa_rows[i]["passed_64k"]) for i in reg_set if i in gpqa_rows)
-        anc_ok = sum(bool(r["passed_64k"]) for i, r in gpqa_rows.items() if i not in reg_set)
-        comp = (
-            0.35 * sums["gpqa_gate50"]["pass_at_1_64k"]
-            + 0.30 * sums["livecodebench_v6_sub40"]["pass_at_1_64k"]
-            + 0.20 * sums["aime_2025_official"]["pass_at_1_64k"]
-            + 0.15 * sums["humaneval_plus_direct"]["pass_at_1_64k"]
-        )
-        tourn_results[cname] = {
-            "composite_64k": round(comp, 5),
-            "gpqa_reg18_recovered": reg_ok,
-            "gpqa_anc32_kept": anc_ok,
-            "gpqa_gate50_64k": sums["gpqa_gate50"]["pass_at_1_64k"],
-            "lcb_sub40_64k": sums["livecodebench_v6_sub40"]["pass_at_1_64k"],
-            "aime25_64k": sums["aime_2025_official"]["pass_at_1_64k"],
-            "he_direct": sums["humaneval_plus_direct"]["pass_at_1_64k"],
-            "gpqa_mean_tokens": sums["gpqa_gate50"]["mean_tokens"],
-        }
-        print(f"[TOURNAMENT {cname}] {json.dumps(tourn_results[cname])}", flush=True)
-
-    winner = max(
-        tourn_results,
-        key=lambda k: (
-            tourn_results[k]["composite_64k"],
-            tourn_results[k]["gpqa_reg18_recovered"],
-            -tourn_results[k]["gpqa_mean_tokens"],
-        ),
-    )
-    tourn_payload = {"winner": winner, "checkpoints": tourn_results}
     tf = out_dir / "tournament_v31.json"
-    tf.write_text(json.dumps(tourn_payload, indent=2) + "\n")
-    print(f"\n>>> [TOURNAMENT WINNER] {winner}: {json.dumps(tourn_results[winner])} <<<\n", flush=True)
-    if api is not None:
-        api.upload_file(path_or_fileobj=str(tf), path_in_repo=f"{hf_out_prefix}/tournament_v31.json", repo_id=hf_repo)
+    if tf.exists():
+        tourn_payload = json.loads(tf.read_text())
+        winner = tourn_payload["winner"]
+        print(f"\n>>> [TOURNAMENT CACHED WINNER] {winner} <<<\n", flush=True)
+    else:
+        tourn_results: Dict[str, Any] = {}
+        reg_set = set(GPQA_REG_INDICES)
+        for cname in sorted(ckpts):
+            tag_c = f"{cname}_T2"
+            llm.collective_rpc("reload_loop_adapters", args=(ckpts[cname],))
+            llm.collective_rpc("set_loop_cd_omega", args=(0.0,))
+            sums = run_suite_group(
+                llm=llm, tok=tok, tag=tag_c, T=2, suites=stage_a_suites,
+                max_model_len=max_model_len, max_num_seqs=max_num_seqs,
+                out_dir=out_dir, api=api, hf_repo=hf_repo, hf_out_prefix=hf_out_prefix,
+            )
+            gpqa_rows = load_rows_map(out_dir / f"gpqa_gate50_{tag_c}.jsonl")
+            reg_ok = sum(bool(gpqa_rows[i]["passed_64k"]) for i in reg_set if i in gpqa_rows)
+            anc_ok = sum(bool(r["passed_64k"]) for i, r in gpqa_rows.items() if i not in reg_set)
+            comp = (
+                0.35 * sums["gpqa_gate50"]["pass_at_1_64k"]
+                + 0.30 * sums["livecodebench_v6_sub40"]["pass_at_1_64k"]
+                + 0.20 * sums["aime_2025_official"]["pass_at_1_64k"]
+                + 0.15 * sums["humaneval_plus_direct"]["pass_at_1_64k"]
+            )
+            tourn_results[cname] = {
+                "composite_64k": round(comp, 5),
+                "gpqa_reg18_recovered": reg_ok,
+                "gpqa_anc32_kept": anc_ok,
+                "gpqa_gate50_64k": sums["gpqa_gate50"]["pass_at_1_64k"],
+                "lcb_sub40_64k": sums["livecodebench_v6_sub40"]["pass_at_1_64k"],
+                "aime25_64k": sums["aime_2025_official"]["pass_at_1_64k"],
+                "he_direct": sums["humaneval_plus_direct"]["pass_at_1_64k"],
+                "gpqa_mean_tokens": sums["gpqa_gate50"]["mean_tokens"],
+            }
+            print(f"[TOURNAMENT {cname}] {json.dumps(tourn_results[cname])}", flush=True)
+
+        winner = max(
+            tourn_results,
+            key=lambda k: (
+                tourn_results[k]["composite_64k"],
+                tourn_results[k]["gpqa_reg18_recovered"],
+                -tourn_results[k]["gpqa_mean_tokens"],
+            ),
+        )
+        tourn_payload = {"winner": winner, "checkpoints": tourn_results}
+        tf.write_text(json.dumps(tourn_payload, indent=2) + "\n")
+        print(f"\n>>> [TOURNAMENT WINNER] {winner}: {json.dumps(tourn_results[winner])} <<<\n", flush=True)
+        if api is not None:
+            api.upload_file(path_or_fileobj=str(tf), path_in_repo=f"{hf_out_prefix}/tournament_v31.json", repo_id=hf_repo)
 
     # Stage B1: Full Unguided W* at T=2 (reusing all 284 Stage A rollouts of W*!)
     w_tag_a = f"{winner}_T2"
@@ -553,11 +560,11 @@ def run_worker_t2(
         },
         "humanevalfix_think": {
             "indexed_items": list(enumerate(ds["hefix_items"])),
-            "thinking": True, "effort": "xhigh", "max_tokens": 32768, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
         },
         "mmlu_pro_500": {
             "indexed_items": list(enumerate(ds["mmlu_100"])),
-            "thinking": True, "effort": "xhigh", "max_tokens": 32768, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
         },
         "humaneval_plus_direct": {
             "indexed_items": list(enumerate(ds["he_items"])),
@@ -584,10 +591,28 @@ def run_worker_t2(
         if api is not None:
             api.upload_file(path_or_fileobj=str(he_dst), path_in_repo=f"{hf_out_prefix}/{he_dst.name}", repo_id=hf_repo)
 
-    think_t2_suites = {k: v for k, v in full_t2_suites.items() if k != "humaneval_plus_direct"}
+    think_t2_cd_suites = {
+        "gpqa_gate50": stage_a_suites["gpqa_gate50"],
+        "livecodebench_v6_sub40": stage_a_suites["livecodebench_v6_sub40"],
+        "aime_2024_official": full_t2_suites["aime_2024_official"],
+        "aime_2025_official": full_t2_suites["aime_2025_official"],
+        "humanevalfix_think": full_t2_suites["humanevalfix_think"],
+        "mmlu_pro_500": full_t2_suites["mmlu_pro_500"],
+    }
+    for sub_sname in ("gpqa_gate50", "livecodebench_v6_sub40"):
+        s_src = out_dir / f"{sub_sname}_{w_tag_a}.jsonl"
+        s_dst = out_dir / f"{sub_sname}_v31_T2.jsonl"
+        if s_src.exists() and not s_dst.exists():
+            s_lines = [json.loads(l) for l in s_src.read_text().split("\n") if l.strip()]
+            for r in s_lines:
+                r["tag"] = "v31_T2"
+            s_dst.write_text("\n".join(json.dumps(r) for r in s_lines) + "\n")
+            if api is not None:
+                api.upload_file(path_or_fileobj=str(s_dst), path_in_repo=f"{hf_out_prefix}/{s_dst.name}", repo_id=hf_repo)
+
     llm.collective_rpc("set_loop_cd_omega", args=(0.25,))
     run_suite_group(
-        llm=llm, tok=tok, tag="v31_T2_cd025", T=2, suites=think_t2_suites,
+        llm=llm, tok=tok, tag="v31_T2_cd025", T=2, suites=think_t2_cd_suites,
         max_model_len=max_model_len, max_num_seqs=max_num_seqs,
         out_dir=out_dir, api=api, hf_repo=hf_repo, hf_out_prefix=hf_out_prefix,
     )
@@ -616,9 +641,9 @@ def run_worker_high_t(
     load_general_plugins()
     assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
 
-    cap_tokens = 49152
-    max_model_len = 53248
-    max_num_seqs = 36 if T == 3 else 28
+    cap_tokens = 24576
+    max_model_len = 28672
+    max_num_seqs = 48 if T == 3 else 36
 
     tok = AutoTokenizer.from_pretrained(model_id)
     llm = LLM(
@@ -627,7 +652,7 @@ def run_worker_high_t(
             "architectures": ["LoopedQwen3_5ForCausalLM"],
             "looped_qwen": {"num_passes": T, "loop_cd_omega": 0.0, "loop_cd_ref": "prev"},
         },
-        worker_extension_cls="vllm_looped_qwen38.worker_ext:LoopedWorkerExtension",
+        worker_extension_cls="vllm_looped_qwen38.worker_ext.LoopedWorkerExtension",
         dtype="bfloat16",
         max_model_len=max_model_len,
         gpu_memory_utilization=0.97,
@@ -652,17 +677,9 @@ def run_worker_high_t(
         api = HfApi()
 
     ds = load_v31_datasets(cache_dir)
-    high_suites = {
+    high_suites: Dict[str, Dict[str, Any]] = {
         "gpqa_gate50": {
             "indexed_items": [(i, ds["gpqa_all"][i]) for i in ds["gpqa_gate50_indices"]],
-            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
-        },
-        "livecodebench_v6_sub40": {
-            "indexed_items": list(zip(ds["lcb_sub40_to_60_idx"], ds["lcb_sub40"])),
-            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
-        },
-        "aime_2024_official": {
-            "indexed_items": list(enumerate(ds["aime24"])),
             "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
         },
         "aime_2025_official": {
@@ -671,9 +688,18 @@ def run_worker_high_t(
         },
         "humanevalfix_think": {
             "indexed_items": list(enumerate(ds["hefix_items"])),
-            "thinking": True, "effort": "xhigh", "max_tokens": 32768, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
         },
     }
+    if T == 3:
+        high_suites["livecodebench_v6_sub40"] = {
+            "indexed_items": list(zip(ds["lcb_sub40_to_60_idx"], ds["lcb_sub40"])),
+            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+        }
+        high_suites["aime_2024_official"] = {
+            "indexed_items": list(enumerate(ds["aime24"])),
+            "thinking": True, "effort": "xhigh", "max_tokens": cap_tokens, "temp": 1.0, "top_p": 0.95, "top_k": 20,
+        }
 
     llm.collective_rpc("set_loop_cd_omega", args=(0.0,))
     run_suite_group(
@@ -723,6 +749,9 @@ def main() -> None:
         return
 
     for T in (2, 3, 4):
+        if T == 2 and (out_dir / "mmlu_pro_500_v31_T2_cd025.jsonl").exists() and (out_dir / "gpqa_diamond_full_v31_T2.jsonl").exists():
+            print("[skip] Worker T=2 already 100% completed; jumping directly to T=3/4!", flush=True)
+            continue
         env = os.environ.copy()
         env["VLLM_LOOPED_NUM_PASSES"] = str(T)
         env["VLLM_LOOPED_CD_OMEGA"] = "0.0"

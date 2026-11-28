@@ -65,11 +65,12 @@ def main() -> None:
     local_out = Path(args.local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    # Strictly 141-143 GB H200 NVL / H200 with CUDA 13 (>=580) drivers ($3.79/hr H200 NVL first)
+    # Strictly 141-143 GB H200 NVL / H200 with CUDA 13 (>=580) drivers & fast PyPI egress
     candidates = [
         ("NVIDIA H200 NVL", "SECURE"),
-        ("NVIDIA H200", "SECURE"),
+        ("NVIDIA H200 NVL", "COMMUNITY"),
         ("NVIDIA H200", "COMMUNITY"),
+        ("NVIDIA H200", "SECURE"),
     ]
 
     pod_id = ""
@@ -100,11 +101,16 @@ def main() -> None:
                 print(f"[{args.label}] Waiting for fast SSH on {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
                 try:
                     cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=150)
+                    if cand_host.startswith("213.181."):
+                        print(f"[{args.label}] Skipping throttled subnet {cand_host} on {cand_id}; terminating...", flush=True)
+                        terminate_pod(api_key, cand_id)
+                        continue
                     ok = False
                     for _ in range(10):
                         if ssh_run(
                             cand_host,
                             cand_port,
+                            "curl -fsSL --max-time 6 -o /dev/null https://pypi.org/simple/vllm/ && "
                             "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
                             "python3 -c 'import subprocess, torch; drv=subprocess.check_output([\"nvidia-smi\",\"--query-gpu=driver_version\",\"--format=csv,noheader\"],text=True).strip(); "
                             "assert int(drv.split(\".\")[0]) >= 580, f\"Driver {drv} < 580 (CUDA 13 required for vllm 0.34)\"; "
@@ -144,8 +150,10 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 export UV_CACHE_DIR=/tmp/.uv_cache
+export UV_CONCURRENT_DOWNLOADS=10
+export UV_HTTP_TIMEOUT=90
 uv venv /opt/vllm --python 3.12 --clear
-uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
+uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub || uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow safetensors huggingface_hub
 
 REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
 rm -rf /workspace/loopedqwen
@@ -154,7 +162,7 @@ uv pip install --python /opt/vllm/bin/python --no-deps -e /workspace/loopedqwen/
 
 mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs/v3_bugopt/eval_ckpt /workspace/loopedqwen/runs/v3_bugopt/vllm_eval_stage1a_600
 """
-        if ssh_run(host, port, prep_cmd, timeout_s=600) != 0:
+        if ssh_run(host, port, prep_cmd, timeout_s=300) != 0:
             raise RuntimeError(f"[{args.label}] Failed uv vllm setup on {pod_id}")
 
         # Upload updated scripts + plugin + benchmark data so editable install picks up local edits immediately
@@ -184,21 +192,30 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
 
         if local_out.exists():
             ssh_run(host, port, f"mkdir -p /workspace/loopedqwen/{args.local_out}", timeout_s=20)
+            t_json = local_out / "tournament_v31.json"
+            if t_json.exists():
+                scp_to(host, port, str(t_json), f"/workspace/loopedqwen/{args.local_out}/tournament_v31.json")
             for jf in sorted(local_out.glob("*.jsonl")):
+                if args.mode == "v31-verify" and (
+                    jf.name.endswith("_T1.jsonl")
+                    or "_v3_T" in jf.name
+                    or "_ckpt_" in jf.name
+                    or "_v31_T2" in jf.name
+                ):
+                    continue
                 scp_to(host, port, str(jf), f"/workspace/loopedqwen/{args.local_out}/{jf.name}")
 
         max_secs = args.max_mins * 60
         clamp_arg = f"--clamp-pass-idx {args.clamp_pass_idx}" if args.clamp_pass_idx else ""
         cd_arg = f"--cd-specs {args.cd_specs}" if args.cd_specs else ""
         if args.mode == "v31-verify":
-            dl_and_run_block = f"""echo "[{args.label}] Downloading Qwen/Qwen3.8-27B + v3.1 checkpoints (200/300/400) via hf_transfer..."
+            dl_and_run_block = f"""echo "[{args.label}] Downloading Qwen/Qwen3.8-27B + winning v3.1 ckpt_200 via hf_transfer..."
 mkdir -p runs/v31_recovery
 /opt/vllm/bin/python -c "
 from huggingface_hub import snapshot_download, hf_hub_download
 snapshot_download('Qwen/Qwen3.8-27B')
-for s in (200, 300, 400):
-    for ext in ('.safetensors', '.json'):
-        hf_hub_download(repo_id='{args.hf_repo}', filename=f'v31_recovery/ckpt_{{s}}{{ext}}', local_dir='runs/v3_bugopt/eval_ckpt')
+for ext in ('.safetensors', '.json'):
+    hf_hub_download(repo_id='{args.hf_repo}', filename=f'v31_recovery/ckpt_200{{ext}}', local_dir='runs/v3_bugopt/eval_ckpt')
 "
 mv runs/v3_bugopt/eval_ckpt/v31_recovery/* runs/v31_recovery/
 

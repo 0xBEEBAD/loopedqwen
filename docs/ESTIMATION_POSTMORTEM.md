@@ -75,3 +75,18 @@ Before quoting time or cost for any new stage or eval cap:
 - [x] **Host driver `>= 580` (`CUDA 13.0`) preflight check** in `runpod_vllm_uncapped.py` *before* `uv pip install` or `54 GB` model downloads (`vllm==0.34.0` PyPI binary links `libcudart.so.13` and requires driver `>= 580`).
 - [x] **`.split("\n")` instead of `.splitlines()`** on all JSONL readers.
 - [x] **IPv4-pinned (`-4`) SSH/SCP/GraphQL** + transient-network retry in `pod_is_alive` + dual pod/client `podTerminate` kill-switches.
+
+
+---
+
+## 4. Addendum (`v3.1` Tournament Overrun — `~\$6` Quoted vs. `~\$11.50` Actual)
+
+### Trap 6: Dividing Small-`N` Batches by Aggregate `tok/s` Instead of the Single-Stream `max_tokens` Latency Floor (`3.5×` Error)
+- **What went wrong on the `v3.1` checkpoint gate:** We quoted `~\$4.00` (`~11 min / ckpt × 3`) by dividing `~800k` total tokens per checkpoint by `~1,200 tok/s` batch throughput, plus `~\$2.00` for the `LoopCD` pass (`~\$6.00` total).
+- **What actually happened:** `250 / 284` (`88%`) of items finished in **`6.6 minutes`**, **but just `9` items hitting the `65,536`-token (`64k`) cap sat at `B = 9` (`~32 tok/s/seq` single-sequence decode speed) for `33 minutes` per checkpoint (`65,536 / 32 ≈ 2,048s = 34 min`)**! Running `ckpt_200` and `ckpt_300` sequentially paid that `34`-minute straggler floor **twice back-to-back (`~80 min` + `\$1.35` boot retries = `~\$8.30` before Phase 2 even started)**.
+- **Mandatory Formula Update (Rule 4 — Sequential Batch Straggler Floor):**
+  Any synchronous batch of `N` prompts with cap $C_{\max}$ (`max_tokens`) has a **hard physical wall-clock floor** dictated by a single cap-hitting sequence ($v_{\text{1-seq}} \approx 32\text{ tok/s}$ at `64k` on `H200` for `27B` `T=2`, `~24 tok/s` at `T=3`):
+  $$t_{\text{batch}} = \max\!\left(\frac{\sum_i \text{tokens}_i}{\text{tok/s}_{\text{batch}}},\; \frac{C_{\max}}{v_{\text{1-seq}}}\right)$$
+  - At $C_{\max} = 65,536$ (`64k`), **every sequential checkpoint batch costs at least `34–38 minutes`**, even for `30` prompts!
+  - At $C_{\max} = 24,576$ (`24k`), the single-sequence floor drops `3×` to **`~10–12 minutes`**.
+  - **Consequence:** Never run multi-checkpoint screening gates at `64k`/`80k` sequentially (screen at `24k` first, or overlap checkpoints, and always multiply $K_{\text{batches}} \times (C_{\max} / v_{\text{1-seq}})$ when quoting sequential `64k+` runs, plus `+\$1.50` boot/network retry reserve).
