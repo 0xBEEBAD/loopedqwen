@@ -8,7 +8,7 @@ This directory preserves everything required to restore, verify, serve, benchmar
 
 | Component | Identifier / Location | Integrity / Pin |
 |---|---|---|
-| **Git tag (v1 code)** | [`gate4-cotret-300`](https://github.com/jasontitus/loopedqwen/releases/tag/gate4-cotret-300) | Commit `a665485b151d28358fdb5c7eff7ffeb5fea00244` |
+| **Git tag (v1 code)** | [`gate4-cotret-300`](https://github.com/jasontitus/loopedqwen/releases/tag/gate4-cotret-300) | Commit `cb423aefbd3e77d1821e8fffad8a8f42629c799c` |
 | **Adapter weights** | GitHub Release asset `ckpt_300.safetensors` (`86,198,052` bytes, 176 FP32 tensors, `21,544,960` params) | SHA-256: `f7d526a7866c49c729057514247589716122210e27fbe439e511cc16cb02d987` |
 | **Adapter config** | `archive/gate4_cotret_300/ckpt_300.json` (copied to `runs/gate4_cotret/ckpt_300.json`) | SHA-256: `7cb20f94d0a530dd3711eeb0ae218244c4ee20aea71ff8d527bbf620b0bf0cf3` |
 | **Stock BF16 source** | Hugging Face `Qwen/Qwen3.8-27B` | Revision `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
