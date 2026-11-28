@@ -1,91 +1,93 @@
-# Looped Qwen3.8-27B on Apple Silicon (`MLX` + `mlx-serve`)
+# Looped Qwen3.8-27B (`mlx-serve` & `vLLM` Plugins)
 
-**Retrofitting recurrent test-time depth (`gated_workspace`, 62.8M params / 0.23% of 27B) onto frozen 8-bit `Qwen3.8-27B` — trained in 600 steps on a single 128 GB Mac, paired with a calibrated BF16 MTP drafter and a native Zig `mlx-serve` plugin.**
+**Bringing `Inkling-2-Mini`'s recurrent latent-pass + native MTP architectural benefits to frozen `Qwen3.8-27B` via a `240 MB` (`0.23%` / `62.85M`-parameter) gated workspace adapter — with public HuggingFace weights and zero-fork plugins for both `mlx-serve` and `vLLM`.**
 
-At **`T=2`**, `LoopedQwen38` v2 (`ckpt_600`) beats both **stock `Qwen3.8-27B` (`T=1`)** and **unmodified base `Inkling-2-Mini` (`3p`)** on **HumanEval+ (`93.3%`)**, gains **`+4.4 pp` on zero-shot AIME 2022–24 (`+10.0 pp` at `T=3` on AIME 2024 with zero AIME training data)**, and **answers faster end-to-end than stock `T=1`** for a single user (`36.7` vs `37.1 tok/s` with calibrated BF16 MTP + `4%–51%` fewer tokens across public suites).
+- **HuggingFace Weights & MTP Sidecar:** [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B)
+- **Zero-Fork `mlx-serve` Plugin (`v26.11.4+`):** [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) (`mlx-serve plugin install liblooped_qwen38.dylib --yes`)
+- **Zero-Fork `vLLM` Plugin (`vllm.general_plugins`):** [`vllm_looped_qwen38/`](vllm_looped_qwen38/) (`pip install -e ./vllm_looped_qwen38`)
 
-![Public Benchmark Scorecard](assets/charts/01_hero_benchmark_comparison.png)
-
----
-
-## Headline Public Results (`ckpt_600` · Greedy `pass@1`, Third-Party Suites Only)
-
-| Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** (`ckpt_600`) | Looped v2 `T=3` (`ckpt_600`) | Base `Inkling-2-Mini` (`3p`) | `T=2` Wall-Clock vs `T=1` *(B=1 M5 Max)* |
-|---|---:|---:|---:|---:|---|
-| **HumanEval+ (`n=164`, 80×, `<think>`)** | `150/164` (`91.5%`, `725` tok) | **`153/164` (`93.3%`, `+1.8 pp`)** | `150/164` (`91.5%`) | `148/164` (`90.2%`) | **`18% faster`** (`16.1 s` vs `19.5 s`) |
-| **MBPP+ (`n=378`, 80×, `<think>`)** | `312/378` (`82.5%`, `589` tok) | **`313/378` (`82.8%`, `+0.3 pp`)** | — | *queued overnight* | `~1.0×` (`16.3 s` vs `15.9 s`) |
-| **AIME 2022–2024 (`n=90`, `4k` cap, OOD)** | `46/90` (`51.1%`, `3,377` tok) | **`50/90` (`55.6%`, `+4.4 pp`)** | **`50/90` (`55.6%`, `-19%` caps)** | *queued (`16k` grid)* | **`3% faster`** (`88.4 s` vs `91.0 s`) |
-| **↳ AIME 2024 (`n=30`, `4k` cap, OOD)** | `16/30` (`53.3%`) | **`18/30` (`60.0%`, `+6.7 pp`)** | **`19/30` (`63.3%`, `+10.0 pp`)** | *queued (`16k` grid)* | Monotonic `T=1 → 2 → 3` scaling |
-| **GSM8K Visible CoT (`n=45`, `1024`-tok)** | `44/45` (`97.8%`, `398` tok) | **`45/45` (`100.0%`, `-50%` tok)** | **`45/45` (`100.0%`)** | `485/500` (`97.0%`) | **`1.9× faster`** (`5.5 s` vs `10.7 s`) |
-| **LiveCodeBench v6 (`n=175`, `3k` cap)** | `93/175` (`53.1%`, `42` caps) | **`90/168` (`53.6%`, `+0.5 pp`)** | *`16k` grid running* | *queued (`16k` grid)* | `16k` uncapped grid running overnight |
-| **MBPP+ Direct (`n=378`, thinking off)** | **`293/378` (`77.5%`, `9` caps)** | `284/378` (`75.1%`, **`0` caps**, `-51%` tok) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`) |
-| **HumanEval+ Direct (`n=164`, thinking off)** | **`154/164` (`93.9%`, `3` caps)** | `142/164` (`86.6%`, **`1` cap**, `-20%` tok) | — | *queued overnight* | **`19% faster`** (`5.55 s` vs `6.83 s`) |
-
-> **Full 3-way comparable grid running now** across 3 Macs (M5 Max + M2 Max + M1 Ultra): `16k AIME 2024 & 2025 (60)`, `16k GPQA Diamond (198)`, `16k LiveCodeBench v6 (175)`, and unmodified **base `Inkling-2-Mini`** on the exact same prompts and graders. See [runs/V2_SCORECARD.md](runs/V2_SCORECARD.md) for full breakdowns and raw JSONL evidence.
+![Official 80k Benchmark Scorecard](assets/charts/01_hero_benchmark_comparison.png)
 
 ---
 
-## Twice the Core Depth — Yet Faster to Every Answer
+## Official `80k` Uncapped Public Benchmark Scorecard (`v3` `ckpt_final`)
 
-![End-to-End Time to Answer and Token Compression](assets/charts/02_speed_and_latency_breakthrough.png)
+Evaluated under official `Qwen3.8` sampling (`temperature=1.0`, `top_p=0.95`, `top_k=20`, `max_tokens=80,000`) on EvalScope (`LiveCodeBench v6`, `AIME 2024`, `AIME 2025`, `GPQA Diamond`, `MMLU-Pro`) and greedy `pass@1` on EvalPlus (`HumanEval+`, `MBPP+`, `HumanEvalFix`), alongside unmodified **Base `Inkling-2-Mini` (`3p`)** on `mlx-serve v26.11.4`:
 
-A common knock against recurrent-depth ("looped") LLMs is that looping costs extra FLOPs per token. Two co-designed pieces flip that trade-off here:
+| Public Benchmark | `Qwen3.8-27B` (`T=1`) | Looped Unguided (`T=2` / `T=3`, `ω=0`) | **Looped + `LoopCD-Hidden` / `v3.1` Best** | Base `Inkling-2-Mini` (`3p`) | Token Delta (`T=1 → Looped`) |
+|---|---:|---:|---:|---:|---:|
+| **LiveCodeBench v6** (`175`, `80k`) | `72.6%` (`31,566` tok) | `73.1%` (`T=2`) / **`78.9%` (`15,117` tok, `T=3`)** | `73.3% →` **`85.0%`** *(`v3.1 T=2`, `n=60` @ `64k`)*;<br>`56.7% →` **`80.0%`** *(`T=3 + LoopCD`, `n=60` @ `24k`)* | **`82.3%`** (`23,205` tok) | **`-52%` to `-58%` tok** (`-35%` vs Ink) |
+| **AIME 2024** (`30`, `80k`) | `93.3%` (`20,184` tok) | **`96.7%` (`9,526` tok `T=2` / `11,477` tok `T=3`, `0` caps)** | `83.3% →` **`93.3%` @ `24k`** *(`v3.1 T=2 + LoopCD`, `9,009` tok)* | — | **`-53%` tok** |
+| **AIME 2025** (`30`, `80k`) | **`90.0%`** (`19,567` tok)<br>*(`73.3%` @ `24k`)* | `86.7%` (`12,255` tok `v3 T=3`; `9,137` tok `v3.1 T=3`) | `73.3% →` **`90.0%` @ `24k`** *(`v3.1 T=3 + LoopCD`, `9,957` tok)*;<br>`90.0% →` **`93.3%` @ `64k`** *(`v3.1 ckpt_300 T=2`)* | **`96.7%`** (`17,158` tok) | **`-49%` tok** |
+| **MMLU-Pro** (`500`, `80k`) | `82.2%` (`4,968` tok) | `80.0%` (`T=2`) / **`83.2%` (`1,580` tok, `T=3`)** | `86.0% →` **`89.3%`** *(`v3 T=3 + LoopCD`, `n=150` @ `24k`, `1,432` tok)* | — | **`-68%` to `-69%` tok** |
+| **HumanEvalFix** (`164`, `<think>`) | **`98.8%`** (`2,289` tok) | `93.3%` (`T=2`) / `95.1%` (`254` tok, `T=3`) | **`97.0%` (`159/164`)** *(`v3 T=3 + LoopCD`, `223` tok)*;<br>**`96.3%`** *(`v3 T=2 + LoopCD` & `v3.1 T=4`)* | — | **`-90%` tok** |
+| **HumanEval+ (`<think>`)** (`164`, greedy) | `81.7%` (`1,878` tok) | `82.3%` (`T=2`) / **`82.9%` (`640` tok, `T=3`)** | **`82.9%`** (`640` tok) | **`90.2%`** *(med. effort)* | **`-66%` tok** |
+| **MBPP+ Direct** (`378`, no-think) | `77.5%` (`108` tok) | **`79.6%` (`93` tok, `T=2`, `+2.1 pp`)** | **`79.6%`** *(`ω=0` on Direct)* | `77.8%` (`395` tok) | **`-14%` vs Base** (`-76%` vs Ink) |
+| **HumanEval+ Direct** (`164`, no-think) | `79.9%` (`255` tok) | **`81.7%` (`254` tok, `T=2`, `+1.8 pp`, `0` caps)** | **`81.7%`** *(`ω=0` on Direct)* | **`82.9%`** (`562` tok) | `-0.6%` vs Base (`-55%` vs Ink) |
+| **MBPP+ (`<think>`)** (`378`, greedy) | **`83.6%`** (`2,254` tok) | `83.1%` (`810` tok `T=2` / `707` tok `T=3`) | `83.1%` *(ties `24k` Base `83.1%`)* | `81.2%` (`499` tok) | **`-64%` to `-69%` tok** |
+| **GPQA Diamond** (`198`, `80k`) | **`86.9%`** (`18,655` tok)<br>*(`80.8%` @ `24k`)* | `80.8%` (`4,740` tok `T=2`) / `82.3%` (`4,940` tok `T=3`) | **Ties `24k` Base `80.8%`** in `3.6×` fewer tok;<br>`Gate-50`: `68% →` **`80%`** *(`T=3 + LoopCD`)* & **`82%`** *(`T=4`)* | `86.6%` *(pub)* (`87.5%` @ `63/72`, `10,409` tok) | **`-73%` tok** |
 
-1. **Calibrated BF16 MTP Keeps `T=2` at `99%` of Base Speed:** Calibrating Qwen3.8's native 1-layer BF16 MTP head on `LoopedQwen38`'s pre-norm hidden states achieves **`3.57` draft tokens accepted per round (`4.57` tokens/step)** at `T=2` — delivering **`36.7 tok/s`** single-stream on M5 Max vs. **`37.1 tok/s`** for stock `T=1` with **100% bit-exact greedy parity**.
-2. **Latent Reasoning Compresses Output Length:** Shifting intermediate computation into hidden states cuts tokens by **`18.5%` on HumanEval+**, **`50%` on GSM8K CoT**, and **`51%` on MBPP+ Direct** — so wall-clock time-to-answer is **net faster** than stock `Qwen3.8-27B`.
-
-![Selective T=3 Depth Scaling](assets/charts/03_depth_scaling_and_efficiency.png)
-
----
-
-## Architecture & Three-Way Model Comparison
-
-![Three-Way Model Comparison and Architecture](assets/charts/04_architecture_and_training_card.png)
-
-- **Exact `T=1` Identity, Non-Collapsed `T ≥ 2`:** `WorkspaceEntry` interpolates the full 5120-d RMS-matched core state `s_{p-1}` against the frozen prelude `anchor` with zero-init gates and `(pass_idx, remaining_passes)` conditioning across 16 `CrossPassMixer`s and pass-gated rank-16 LoRAs.
-- **Log-Space WY Matrix-Parallel GatedDeltaNet Scan:** Replaced MLX's sequential token-by-token GatedDeltaNet training loop with a checkpointed log-space WY block scan (**12.2× faster per layer**, `<1e-8` gradient parity) + 64-token chunked `lm_head` CE & top-128 sparse KL retention across `T ∈ {2, 3, 4}` — fitting in **`47.68 GB` peak RAM** on a single Mac.
-- **Zero Base-Weight Duplication:** The distributable release is just **`~1.0 GB`** (`240 MB` `ckpt_600.safetensors` + `790 MB` calibrated BF16 `model-mtp.safetensors`) symlinked alongside any local `Qwen3.8-27B-8bit` checkpoint.
+> **Update (`LoopCD-Hidden` + `v3.1`):** Thanks to [`@beamivalice`](https://github.com/beamivalice) (author of [`sushi`](https://github.com/beamivalice/sushi)) for highlighting Apple's **LoopCD** paper ([`arXiv:2610.02185`](https://arxiv.org/abs/2610.02185)) and adding `LoopCD` support to `mlx-serve` ([`ddalcu/mlx-serve#1348`](https://github.com/ddalcu/mlx-serve/pull/1348)). Adding `LoopCD-Hidden` (`0` extra FLOPs, `0` extra cache) at `T=3` (`ω=0.15, ref="prev"`) lifts `v3.1` **`+3.2 pp` across `314` thinking items (`+15 / -5`)** and is now the default in `vllm_looped_qwen38`. See [docs/V31_AND_LOOPCD_REVIEW.md](docs/V31_AND_LOOPCD_REVIEW.md) for the full isolated ablation.
 
 ---
 
-## Quickstart (`mlx-serve` on Apple Silicon)
+## Twice the Core Depth — Half the Surface Tokens
+
+![Token Compression and MTP Speed Parity](assets/charts/02_speed_and_latency_breakthrough.png)
+
+1. **52%–71% Reasoning Token Compression:** Looping middle layers `24..39` (`16` hybrid GatedDeltaNet + Gated Attention blocks) shifts iterative refinement into 5120-d latent representations, cutting visible Chain-of-Thought tokens by more than half across `LiveCodeBench v6` (`31.6k → 13.1k`/`15.1k`), `AIME 2024` (`20.2k → 9.5k`), and `MMLU-Pro` (`5.0k → 1.6k`).
+2. **Calibrated BF16 MTP Speculative Decoding:** Calibrating Qwen3.8's native 1-layer BF16 Multi-Token Prediction (`MTP`) head (`model-mtp.safetensors`) on `LoopedQwen38`'s pre-norm hidden states achieves **`3.57` accepted draft tokens/round (`4.57` tok/step)** — delivering **`36.7 tok/s`** single-stream at `T=2` vs. **`37.1 tok/s`** at `T=1` on Apple M5 Max (`99%` per-token throughput parity).
+
+![Selective T=3 Depth Scaling & v3.1 Recovery](assets/charts/03_depth_scaling_and_efficiency.png)
+
+---
+
+## Architecture & Zero-Fork Serving Plugins
+
+![Architecture and Zero-Fork Serving Plugins](assets/charts/04_architecture_and_training_card.png)
+
+### 1. Apple Silicon (`mlx-serve v26.11.4+` Dynamic Plugin — No Fork Required)
 
 ```bash
-# 1. Patch & build mlx-serve with native LoopedQwen38 support (Zig 0.17.1)
-cp patches/mlx-serve-looped-qwen38/looped.zig <mlx-serve>/src/plugins/qwen3_5/looped.zig
-python patches/mlx-serve-looped-qwen38/apply_patch.py <mlx-serve>
-(cd <mlx-serve> && zig build check && zig build -Doptimize=ReleaseFast)
+# Install the prebuilt macOS arm64 plugin into ~/.mlx-serve/plugins/
+mlx-serve plugin install liblooped_qwen38.dylib --yes
 
-# 2. Export a zero-copy symlinked pack (base 8-bit Qwen3.8-27B + ckpt_600 + calibrated BF16 MTP)
-python scripts/export_mlx_serve_pack.py \
-  --base-model models/Qwen3.8-27B-8bit \
-  --checkpoint runs/v2_coder/ckpt_600.safetensors \
-  --mtp runs/v2_coder/model-mtp.safetensors \
-  --out runs/v2_coder/mlx_serve_pack
+# Enable external plugins if not already enabled
+echo '{"enabled": true}' > ~/.mlx-serve/plugins.json
 
-# 3. Serve at T=2 (switch num_passes to 1, 2, or 3 on the fly — no extra packs)
-<mlx-serve>/zig-out/bin/mlx-serve \
-  --model "$PWD/runs/v2_coder/mlx_serve_pack" \
-  --host 127.0.0.1 --port 11234 --max-concurrent 24 --timeout 14400 \
-  --config-overrides '{"looped_qwen":{"num_passes":2}}'
+# Export a zero-copy symlinked pack over mlx-community/Qwen3.8-27B-4bit (or -8bit)
+python3 scripts/export_mlx_serve_pack.py \
+  --base-model ~/.cache/huggingface/hub/models--mlx-community--Qwen3.8-27B-4bit/snapshots/<hash> \
+  --adapter ckpt_final.safetensors \
+  --mtp model-mtp.safetensors \
+  --out ./Looped-Qwen3.8-27B-4bit-pack \
+  --num-passes 2
+
+# Serve with native Metal GatedDeltaNet + BF16 MTP speculative decoding (set LOOPED_QWEN38_NUM_PASSES=3 for T=3)
+mlx-serve serve --model "$PWD/Looped-Qwen3.8-27B-4bit-pack" --port 8080
 ```
 
----
+### 2. NVIDIA CUDA GPUs (`vLLM` `general_plugins` Package — No Fork Required)
 
-## Honest Caveats & Trade-Offs
+```bash
+pip install -e ./vllm_looped_qwen38
 
-- **`T=2` is the recommended default; `T=3` is selective:** `T=3` gave a strong monotonic jump on zero-shot AIME 2024 (`53.3% → 60.0% → 63.3%`) and cut AIME cap hits `-19%`, whereas HumanEval+ peaked at `T=2` (`93.3%` vs `91.5%` at `T=3`).
-- **Use `T=2` with `<think>` enabled; keep `T=1` for no-think Direct coding:** With `<think>` on, `T=2` wins across every completed public benchmark (`HumanEval+ +1.8 pp`, `MBPP+ +0.3 pp`, `AIME 2022–24 +4.4 pp`, `AIME 2024 +6.7 pp → +10.0 pp at T=3`). With thinking disabled, `T=2` aggressively strips inline comments/prose (`-20%` to `-51%` tokens, fewer caps) and trails stock `T=1` on `MBPP+ Direct` (`-2.4 pp`) and `HumanEval+ Direct` (`-7.3 pp`). Because `T=1` is bit-identical to stock Qwen3.8, you can switch per mode with zero extra weights.
-- **Dense 27B vs. MoE footprint:** `LoopedQwen38` wraps a 27B dense 8-bit backbone (`~29.8 GB`) vs. `Inkling-2-Mini`'s `~20 GB` sparse MoE (`3.4B–5.4B` active).
+# Defaults to T=3 + LoopCD-Hidden (omega=0.15, ref="prev")
+VLLM_LOOPED_CKPT=/path/to/v3.1/ckpt_200.safetensors \
+vllm serve Qwen/Qwen3.8-27B \
+  --hf-overrides '{"architectures": ["LoopedQwen3_5ForCausalLM"]}' \
+  --dtype bfloat16 \
+  --max-model-len 81920
+```
 
 ---
 
 ## Repository Map
 
-- [`looped_qwen38.py`](looped_qwen38.py) — v2 `gated_workspace` model wrapper, log-space WY GatedDeltaNet chunk scan, `MTP` & `DFlash2` hooks
-- [`speculative.py`](speculative.py) — $O(1)$ zero-copy `ArraysCache` + `KVCache` rollback, `Qwen38MTPHead`, `DFlashTargetAdapter`
-- [`train_loop.py`](train_loop.py) & [`train_drafter.py`](train_drafter.py) — Single-Mac MLX loop trainer & BF16 MTP drafter calibrator
-- [`patches/mlx-serve-looped-qwen38/`](patches/mlx-serve-looped-qwen38/README.md) — Native Zig `qwen3_5` plugin (`looped.zig` + `apply_patch.py`)
+- [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) — Standalone zero-fork `mlx-serve v26.11.4+` Zig plugin (`liblooped_qwen38.dylib`)
+- [`vllm_looped_qwen38/`](vllm_looped_qwen38/) — Standalone zero-fork `vLLM` Python plugin (`vllm.general_plugins`)
+- [`looped_qwen38.py`](looped_qwen38.py) & [`speculative.py`](speculative.py) — Reference MLX `gated_workspace` wrapper, log-space WY GatedDeltaNet chunk scan, and `Qwen38MTPHead`
+- [`train_loop.py`](train_loop.py), [`train_rlvr.py`](train_rlvr.py), [`train_drafter.py`](train_drafter.py) — Stage 1 SFT, Stage 2 GRPO RLVR, and BF16 MTP drafter training
+- [`runs/v3_bugopt/V3_SCORECARD.md`](runs/v3_bugopt/V3_SCORECARD.md) — Complete `80k` uncapped external benchmark scorecard and ablations
 - [`scripts/generate_release_charts.py`](scripts/generate_release_charts.py) & [`scripts/generate_twitter_cards.py`](scripts/generate_twitter_cards.py) — Reproducible SVG + 2× Retina PNG chart & 16:9 X card generators
-- [`runs/V2_SCORECARD.md`](runs/V2_SCORECARD.md) — Complete scorecard, SHA-256 provenance, and raw per-item JSONL results
-- [`release/HUGGINGFACE_MODEL_CARD.md`](release/HUGGINGFACE_MODEL_CARD.md) & [`release/ANNOUNCEMENT_DRAFTS.md`](release/ANNOUNCEMENT_DRAFTS.md) — Public model card and announcement drafts
+- [`release/HUGGINGFACE_MODEL_CARD.md`](release/HUGGINGFACE_MODEL_CARD.md) & [`release/ANNOUNCEMENT_DRAFTS.md`](release/ANNOUNCEMENT_DRAFTS.md) — HuggingFace model card and social launch drafts

@@ -291,13 +291,25 @@ def chunked_sparse_kl_loss(
     ref_idx: mx.array,
     ref_top_lp: mx.array,
     chunk_size: int = 64,
+    stop_token_id: Optional[int] = None,
+    ref_stop_lp: Optional[mx.array] = None,
+    lam_stop: float = 0.0,
 ) -> mx.array:
     """Compute ``sparse_kl_div(model._project_logits(normed_h), ref_idx, ref_top_lp)``
     in checkpointed 64-token slices so 248k-vocab logits/grads never monopolize Metal.
+    Optionally adds Fix 1 from V3_OUTCOME_AND_RECOVERY_PLAN.md: a one-sided
+    ``</think>`` stopping-token KL guard penalizing excess ``log p(</think>)`` above
+    Stock T=1 to prevent premature termination on long xhigh reasoning chains.
     """
     W = int(normed_h.shape[1])
     if W <= 0:
         return mx.array(0.0, dtype=mx.float32)
+
+    use_stop = (
+        stop_token_id is not None
+        and ref_stop_lp is not None
+        and lam_stop > 0.0
+    )
 
     def _slice_kl(h_c: mx.array, idx_c: mx.array, lp_c: mx.array) -> mx.array:
         lg_c = model._project_logits(h_c)
@@ -313,15 +325,41 @@ def chunked_sparse_kl_loss(
         kl_tail = p_tail * (mx.log(p_tail) - mx.log(q_tail))
         return mx.sum(kl_top + mx.maximum(kl_tail, 0.0))
 
-    ckpt_kl = mx.checkpoint(_slice_kl)
+    def _slice_kl_with_stop(
+        h_c: mx.array, idx_c: mx.array, lp_c: mx.array, rstop_c: mx.array
+    ) -> mx.array:
+        lg_c = model._project_logits(h_c)
+        s_f32 = lg_c.astype(mx.float32)
+        s_lse = mx.logsumexp(s_f32, axis=-1, keepdims=True)
+        s_top_lp = mx.take_along_axis(s_f32, mx.stop_gradient(idx_c), axis=-1) - s_lse
+        lp_stop = mx.stop_gradient(lp_c)
+        p_top = mx.exp(lp_stop)
+        kl_top = mx.sum(p_top * (lp_stop - s_top_lp), axis=-1)
+        p_tail = mx.maximum(1.0 - mx.sum(p_top, axis=-1), 1e-7)
+        s_prob_sum = mx.minimum(mx.sum(mx.exp(s_top_lp), axis=-1), 1.0 - 1e-7)
+        q_tail = mx.maximum(1.0 - s_prob_sum, 1e-7)
+        kl_tail = p_tail * (mx.log(p_tail) - mx.log(q_tail))
+        s_stop_lp = s_f32[..., int(stop_token_id)] - s_lse[..., 0]
+        excess = mx.maximum(0.0, s_stop_lp - mx.stop_gradient(rstop_c))
+        return mx.sum(kl_top + mx.maximum(kl_tail, 0.0) + lam_stop * (excess * excess))
+
+    ckpt_kl = mx.checkpoint(_slice_kl_with_stop if use_stop else _slice_kl)
     total = mx.array(0.0, dtype=mx.float32)
     pos = 0
     cs = max(16, int(chunk_size))
     while pos < W:
         end = min(pos + cs, W)
-        total = total + ckpt_kl(
-            normed_h[:, pos:end, :], ref_idx[:, pos:end, :], ref_top_lp[:, pos:end, :]
-        )
+        if use_stop:
+            total = total + ckpt_kl(
+                normed_h[:, pos:end, :],
+                ref_idx[:, pos:end, :],
+                ref_top_lp[:, pos:end, :],
+                ref_stop_lp[:, pos:end],
+            )
+        else:
+            total = total + ckpt_kl(
+                normed_h[:, pos:end, :], ref_idx[:, pos:end, :], ref_top_lp[:, pos:end, :]
+            )
         pos = end
     return total / float(W * int(normed_h.shape[0]))
 
@@ -337,6 +375,8 @@ def build_step_loss(
     lam_mtp: float,
     lam_dflash: float,
     dflash_taps: Tuple[int, ...],
+    stop_token_id: Optional[int] = None,
+    lam_stop: float = 0.0,
 ):
     use_mtp = model.mtp is not None and lam_mtp > 0.0
     use_dflash = len(dflash_taps) > 0 and lam_dflash > 0.0
@@ -352,6 +392,7 @@ def build_step_loss(
         ref_idx: Optional[mx.array],
         ref_top_lp: Optional[mx.array],
         ref_taps: Optional[Dict[int, mx.array]],
+        ref_stop_lp: Optional[mx.array] = None,
     ):
         T = len(weights)
         if is_ret:
@@ -437,7 +478,16 @@ def build_step_loss(
             h_last = head_list[-1]
             # Match ref_idx length (tail window of ce_slice)
             kl_w = int(ref_idx.shape[1])
-            kl = chunked_sparse_kl_loss(model, h_last[:, -kl_w:, :], ref_idx, ref_top_lp, chunk_size=64)
+            kl = chunked_sparse_kl_loss(
+                model,
+                h_last[:, -kl_w:, :],
+                ref_idx,
+                ref_top_lp,
+                chunk_size=64,
+                stop_token_id=stop_token_id,
+                ref_stop_lp=ref_stop_lp,
+                lam_stop=lam_stop,
+            )
             total = total + (0.5 * lam_kl) * kl
 
         # Joint LoopMTP 2-token-ahead objective (checkpointed + chunked lm_head CE)
@@ -504,7 +554,8 @@ def main():
     ap.add_argument("--respect-item-thinking", action="store_true", help="Use <think> iff the item provides reasoning instead of randomly dropping reasoning")
     ap.add_argument("--kl-on-direct", action="store_true", help="Apply T=1 KL anchor on Direct (no-<think>) supervised coding steps to prevent style overwrite")
     ap.add_argument("--kl-on-all", action="store_true", help="Apply T=1 KL anchor on ALL supervised steps (<think> and Direct) to preserve stopping calibration")
-    ap.add_argument("--match-effort-to-len", action="store_true", help="Align reasoning_effort (low/medium/xhigh) with actual <think> trace length")
+    ap.add_argument("--lam-stop", type=float, default=0.0, help="One-sided </think> stopping-token KL guard weight (Fix 1 from V3_OUTCOME_AND_RECOVERY_PLAN)")
+    ap.add_argument("--match-effort-to-len", action="store_true", help="Align reasoning_effort (low/medium/xhigh) with actual <think> token count")
     ap.add_argument("--t2-prob", type=float, default=0.45, help="Probability of sampling T=2 during multi-depth training")
     ap.add_argument("--force-passes", type=int, default=0, help="If >0, force every micro-batch to run exactly this many passes (useful for deterministic VRAM smoke tests)")
     ap.add_argument("--post-ckpt-cmd", default=None, help="Optional shell command run after each checkpoint save; {ckpt} is replaced with the checkpoint path")
@@ -616,8 +667,18 @@ def main():
             opt.init({k: params[k] for k in keys})
 
     dflash_taps = _valid_dflash_taps(model)
+    stop_toks = tok.encode("</think>", add_special_tokens=False)
+    stop_token_id = int(stop_toks[-1]) if (args.lam_stop > 0.0 and stop_toks) else None
+    if stop_token_id is not None:
+        print(f"enabled one-sided </think> stopping-token KL guard (id={stop_token_id}, lam_stop={args.lam_stop})", flush=True)
     loss_fn = build_step_loss(
-        model, args.lam_kl, args.lam_mtp, args.lam_dflash, dflash_taps
+        model,
+        args.lam_kl,
+        args.lam_mtp,
+        args.lam_dflash,
+        dflash_taps,
+        stop_token_id=stop_token_id,
+        lam_stop=args.lam_stop,
     )
     loss_and_grad = nn.value_and_grad(model, loss_fn)
 
@@ -712,8 +773,8 @@ def main():
                         cand_think = bool(cand.get("reasoning")) if args.respect_item_thinking else use_think
                         cand_effort = effort
                         if cand_think and args.match_effort_to_len:
-                            r_len = len(cand.get("reasoning") or "")
-                            cand_effort = "low" if r_len < 700 else ("medium" if r_len < 2200 else "xhigh")
+                            r_toks = len(tok.encode(cand.get("reasoning") or "", add_special_tokens=False))
+                            cand_effort = "low" if r_toks < 2048 else ("medium" if r_toks < 8192 else "xhigh")
                         encoded = encode_supervised(
                             tok,
                             cand,
@@ -742,7 +803,7 @@ def main():
                 mx.eval(anchor, s0, *stem_cap.values())
 
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
-                ref_idx = ref_top_lp = ref_taps = None
+                ref_idx = ref_top_lp = ref_taps = ref_stop_lp = None
                 step_is_direct_sup = (not is_ret) and (not chosen_think)
                 want_sup_kl = (not is_ret) and args.lam_kl > 0.0 and (
                     args.kl_on_all or (step_is_direct_sup and args.kl_on_direct)
@@ -783,8 +844,16 @@ def main():
                             s0, ablate_coda_lora=True, ckpt=False, logit_slice=l_slice
                         )
                         ref_idx, ref_top_lp = extract_topk_teacher(ref_logits, k=args.kl_topk)
+                        if stop_token_id is not None and chosen_think:
+                            rl_f32 = ref_logits.astype(mx.float32)
+                            ref_stop_lp = mx.stop_gradient(
+                                rl_f32[..., stop_token_id] - mx.logsumexp(rl_f32, axis=-1)
+                            )
                         del ref_logits
-                        mx.eval(ref_idx, ref_top_lp)
+                        if ref_stop_lp is not None:
+                            mx.eval(ref_idx, ref_top_lp, ref_stop_lp)
+                        else:
+                            mx.eval(ref_idx, ref_top_lp)
                 del stem_cap
                 mx.clear_cache()
 
@@ -803,6 +872,7 @@ def main():
                             ref_idx,
                             ref_top_lp,
                             ref_taps,
+                            ref_stop_lp,
                         )
                         flat_g = dict(tree_flatten(grads))
                         ce_terms, kl_v, mtp_v, tap_v = aux

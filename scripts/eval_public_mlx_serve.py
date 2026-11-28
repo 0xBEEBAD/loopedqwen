@@ -116,16 +116,27 @@ def _post_chat_completions(
     *,
     thinking: bool = True,
     effort: Optional[str] = None,
-    timeout_s: float = 14400.0,
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+    top_k: Optional[int] = None,
+    presence_penalty: float = 0.0,
+    seed: Optional[int] = None,
+    timeout_s: float = 28800.0,
 ) -> tuple[str, str, int]:
     payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": user_content}],
         "max_tokens": int(max_tokens),
-        "temperature": 0.0,
-        "top_p": 1.0,
+        "temperature": float(temperature),
+        "top_p": float(top_p),
         "stream": False,
     }
+    if top_k is not None:
+        payload["top_k"] = int(top_k)
+    if presence_penalty != 0.0:
+        payload["presence_penalty"] = float(presence_penalty)
+    if seed is not None:
+        payload["seed"] = int(seed)
     if not thinking:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     elif effort:
@@ -158,16 +169,28 @@ def _post_completions(
     model: str,
     prompt: str | list[int],
     max_tokens: int,
-    timeout_s: float = 14400.0,
+    *,
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+    top_k: Optional[int] = None,
+    presence_penalty: float = 0.0,
+    seed: Optional[int] = None,
+    timeout_s: float = 28800.0,
 ) -> tuple[str, str, int]:
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "prompt": prompt,
         "max_tokens": int(max_tokens),
-        "temperature": 0.0,
-        "top_p": 1.0,
+        "temperature": float(temperature),
+        "top_p": float(top_p),
         "stream": False,
     }
+    if top_k is not None:
+        payload["top_k"] = int(top_k)
+    if presence_penalty != 0.0:
+        payload["presence_penalty"] = float(presence_penalty)
+    if seed is not None:
+        payload["seed"] = int(seed)
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/v1/completions",
@@ -201,14 +224,21 @@ def generate_with_think_cap(
     prompt_str: str,
     max_tokens: int,
     think_cap: Optional[int],
+    *,
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+    top_k: Optional[int] = None,
+    presence_penalty: float = 0.0,
+    seed: Optional[int] = None,
 ) -> tuple[str, str, int, float]:
+    kw = dict(temperature=temperature, top_p=top_p, top_k=top_k, presence_penalty=presence_penalty, seed=seed)
     t0 = time.perf_counter()
     if think_cap is None or think_cap >= max_tokens:
-        text, finish, n_toks = _post_completions(base_url, model_id, prompt_str, max_tokens)
+        text, finish, n_toks = _post_completions(base_url, model_id, prompt_str, max_tokens, **kw)
         return text, finish, n_toks, time.perf_counter() - t0
 
     # Phase 1: generate up to think_cap tokens.
-    t1, f1, n1 = _post_completions(base_url, model_id, prompt_str, think_cap)
+    t1, f1, n1 = _post_completions(base_url, model_id, prompt_str, think_cap, **kw)
     if f1 != "length":
         return t1, f1, n1, time.perf_counter() - t0
 
@@ -218,12 +248,12 @@ def generate_with_think_cap(
         return t1, f1, n1, time.perf_counter() - t0
     if "</think>" in t1:
         cont_prompt = prompt_str + t1
-        t2, f2, n2 = _post_completions(base_url, model_id, cont_prompt, rem)
+        t2, f2, n2 = _post_completions(base_url, model_id, cont_prompt, rem, **kw)
         return t1 + t2, f2, n1 + n2, time.perf_counter() - t0
     else:
         closer = "</think>\n\n"
         cont_prompt = prompt_str + t1 + closer
-        t2, f2, n2 = _post_completions(base_url, model_id, cont_prompt, max(1, rem - 2))
+        t2, f2, n2 = _post_completions(base_url, model_id, cont_prompt, max(1, rem - 2), **kw)
         return t1 + closer + t2, f2, n1 + 2 + n2, time.perf_counter() - t0
 
 
@@ -243,6 +273,11 @@ def main() -> None:
     ap.add_argument("--end-idx", type=int, default=None)
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--effort", choices=["low", "medium", "xhigh"], default="medium")
+    ap.add_argument("--temperature", type=float, default=None, help="Override benchmark default temperature")
+    ap.add_argument("--top-p", type=float, default=None, help="Override benchmark default top_p")
+    ap.add_argument("--top-k", type=int, default=None, help="Override benchmark default top_k")
+    ap.add_argument("--presence-penalty", type=float, default=0.0)
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-tokens", type=int, default=None, help="Override benchmark default max_tokens")
     ap.add_argument("--no-think-cap", action="store_true", help="Disable forced </think> cap (standard leaderboard mode)")
     ap.add_argument("--concurrency", type=int, default=16)
@@ -259,6 +294,9 @@ def main() -> None:
     for bname in bench_list:
         use_thinking = bool(args.thinking)
         effort = args.effort
+        temp = 0.0
+        top_p = 1.0
+        top_k: Optional[int] = None
         if bname in ("humaneval_plus", "humaneval_plus_direct"):
             items = pq.read_table(
                 str(ROOT / "data/public_benchmarks/test-00000-of-00001-5973903632b82d40.parquet")
@@ -283,7 +321,7 @@ def main() -> None:
             max_toks, think_cap = (2048, 1536) if use_thinking else (1024, None)
             id_key = "task_id"
             use_raw_text = False
-        elif bname in ("livecodebench_v6", "livecodebench_v6_16k"):
+        elif bname in ("livecodebench_v6", "livecodebench_v6_16k", "livecodebench_v6_official"):
             items = [
                 json.loads(l)
                 for l in (ROOT / "data/public_benchmarks/test6.jsonl").read_text().splitlines()
@@ -291,7 +329,12 @@ def main() -> None:
             ][: args.n_lcb]
             prompt_fn = build_lcb_prompt
             grade_fn = grade_livecodebench
-            if bname == "livecodebench_v6_16k":
+            if bname == "livecodebench_v6_official":
+                use_thinking = True
+                effort = "xhigh"
+                max_toks, think_cap = 81920, None
+                temp, top_p, top_k = 1.0, 0.95, 20
+            elif bname == "livecodebench_v6_16k":
                 use_thinking = True
                 effort = "xhigh"
                 max_toks, think_cap = 16384, None
@@ -306,17 +349,21 @@ def main() -> None:
             max_toks, think_cap = (4096, 3072) if use_thinking else (2048, None)
             id_key = "id"
             use_raw_text = True
-        elif bname == "aime_2024_16k":
+        elif bname in ("aime_2024_16k", "aime_2024_official"):
             all_aime = pq.read_table(str(ROOT / "data/aime.parquet")).to_pylist()
             items = [r for r in all_aime if "2024_AIME" in str(r.get("url", ""))]
             prompt_fn = build_aime_prompt
             grade_fn = grade_aime
             use_thinking = True
             effort = "xhigh"
-            max_toks, think_cap = 16384, None
+            if bname == "aime_2024_official":
+                max_toks, think_cap = 81920, None
+                temp, top_p, top_k = 1.0, 0.95, 20
+            else:
+                max_toks, think_cap = 16384, None
             id_key = "id"
             use_raw_text = True
-        elif bname == "aime_2025_16k":
+        elif bname in ("aime_2025_16k", "aime_2025_official"):
             items = [
                 json.loads(l)
                 for l in (ROOT / "data/public_benchmarks/aime_2025.jsonl").read_text().splitlines()
@@ -326,10 +373,14 @@ def main() -> None:
             grade_fn = grade_aime
             use_thinking = True
             effort = "xhigh"
-            max_toks, think_cap = 16384, None
+            if bname == "aime_2025_official":
+                max_toks, think_cap = 81920, None
+                temp, top_p, top_k = 1.0, 0.95, 20
+            else:
+                max_toks, think_cap = 16384, None
             id_key = "problem_idx"
             use_raw_text = True
-        elif bname == "gpqa_diamond":
+        elif bname in ("gpqa_diamond", "gpqa_diamond_official"):
             items = [
                 json.loads(l)
                 for l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().splitlines()
@@ -339,12 +390,22 @@ def main() -> None:
             grade_fn = grade_gpqa
             use_thinking = True
             effort = "xhigh"
-            max_toks, think_cap = 16384, None
+            if bname == "gpqa_diamond_official":
+                max_toks, think_cap = 81920, None
+                temp, top_p, top_k = 1.0, 0.95, 20
+            else:
+                max_toks, think_cap = 16384, None
             id_key = "id"
             use_raw_text = True
         else:
             raise ValueError(f"Unknown benchmark: {bname}")
 
+        if args.temperature is not None:
+            temp = float(args.temperature)
+        if args.top_p is not None:
+            top_p = float(args.top_p)
+        if args.top_k is not None:
+            top_k = int(args.top_k)
         if args.max_tokens is not None:
             max_toks = int(args.max_tokens)
         if args.no_think_cap:
@@ -372,7 +433,7 @@ def main() -> None:
         print(
             f"\n=== [mlx-serve] {bname} T={T} model={model_id} todo={len(todo)}/{hi-args.start_idx} "
             f"(conc={args.concurrency}, thinking={use_thinking}, effort={effort if use_thinking else None}, "
-            f"max_tok={max_toks}, think_cap={think_cap}) ===",
+            f"max_tok={max_toks}, think_cap={think_cap}, temp={temp}, top_p={top_p}, top_k={top_k}) ===",
             flush=True,
         )
         if not todo:
@@ -385,6 +446,7 @@ def main() -> None:
 
         def _run_one(i: int) -> dict[str, Any]:
             user_prompt = prompt_fn(items[i])
+            req_seed = (args.seed + i) if (args.seed is not None and temp > 0.0) else None
             if args.api == "chat":
                 t0_req = time.perf_counter()
                 text, finish, n_toks = _post_chat_completions(
@@ -394,6 +456,11 @@ def main() -> None:
                     max_toks,
                     thinking=use_thinking,
                     effort=effort if use_thinking else None,
+                    temperature=temp,
+                    top_p=top_p,
+                    top_k=top_k,
+                    presence_penalty=args.presence_penalty,
+                    seed=req_seed,
                 )
                 el = time.perf_counter() - t0_req
             else:
@@ -405,7 +472,16 @@ def main() -> None:
                     reasoning_effort=effort,
                 )
                 text, finish, n_toks, el = generate_with_think_cap(
-                    args.server, model_id, prompt_str, max_toks, think_cap
+                    args.server,
+                    model_id,
+                    prompt_str,
+                    max_toks,
+                    think_cap,
+                    temperature=temp,
+                    top_p=top_p,
+                    top_k=top_k,
+                    presence_penalty=args.presence_penalty,
+                    seed=req_seed,
                 )
             if n_toks == 0 or finish == "abort":
                 raise RuntimeError(f"Aborted/empty response for {bname} T={T} i={i} (finish={finish}, tokens={n_toks})")
@@ -470,6 +546,9 @@ def main() -> None:
                 "think_cap": think_cap,
                 "thinking": use_thinking,
                 "effort": effort if use_thinking else None,
+                "temperature": temp,
+                "top_p": top_p,
+                "top_k": top_k,
                 "engine": "mlx-serve",
             }
             with out_file.open("a", buffering=1) as fh:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Overnight unit-test-verified Direct (enable_thinking=False) self-distillation
-for Looped Qwen3.8-27B v3 on a 24 GB Mac (Apple Silicon).
+for Looped Qwen3.8-27B v3 on a local 24 GB Apple Silicon Mac.
 
 What this script does:
   1. Downloads public unit-tested Python problem pools (KodCode-V1-SFT-R1,

@@ -6,7 +6,20 @@ Evaluation and provenance log for the v2 `gated_workspace` adapter (`runs/v2_cod
 
 ---
 
-## 1. Public Third-Party Benchmarks (`mlx-serve` · Greedy `pass@1`)
+## 1. Official-Settings Public Benchmarks (`temp=1.0`, `top_p=0.95`, `top_k=20`, `81,920` EvalScope Ceiling — Live)
+
+> Exact `generation_config.json` / EvalScope settings (`temperature=1.0`, `top_p=0.95`, `top_k=20`, `presence_penalty=0.0`, `effort=xhigh`, `max_tokens=81,920`) for direct apples-to-apples comparison against official Alibaba Qwen3.8-27B, Unsloth Dynamic quants, and unmodified Base `Inkling-2-Mini` (`3p`).
+
+| Official Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** (`ckpt_600`) | Looped v2 `T=3` (`ckpt_600`) | Base `Inkling-2-Mini` (`3p`) | Notes / Wall-Clock |
+|---|---:|---:|---:|---:|---|
+| **AIME 2025 Official (`n=30`)** | `26/30` (`86.7%` at `65k`, `5` caps, `26.6k` tok) | **`26/30` (`86.7%` at `65k`, `2` caps `-60%`, `16.8k` tok `-37%`)** | **`22/24` (`91.7%` at `81k`)** *(6 left)* | *queued next (`81,920`)* | `T=2` **`11%` faster batch** (`3.06h` vs `3.44h`), **`36%` faster B=1** |
+| **GPQA Diamond Official (`n=50` chunk 1 paired)** | `44/50` (`88.0%`, `8,302` tok, `3.79h` M2) | **`45/50` (`90.0%`, `+2.0 pp`, `+4/-3`, `3,605` tok `-57%`, `2.61h` M2)** | — | *queued (`81,920`)* | **`31%` faster batch** on M2 Max, **`2.3×` faster B=1** (`98s` vs `224s`) |
+| **↳ GPQA Diamond Chunk 2 (`50..100`)** | *`21/22` (`65/72 = 90.3%` overall)* | *queued after `50..100` `T=1`* | — | *queued* | Running now on M2 Max (`81,920`) |
+| **LiveCodeBench v6 Official (`0..30` chunk 1)** | **`14/22` (`63.6%`, `15.9k` tok)**, `8` left | *queued right after `0..30` `T=1` (`81,920`)* | — | *queued (`81,920`)* | Running on M1 Ultra |
+
+---
+
+## 2. EvalPlus Coding & Earlier Tight-Budget Greedy Runs (`mlx-serve`, `temp=0.0`)
 
 ### Completed Public Benchmarks (Head-to-Head Model Comparison)
 
@@ -14,11 +27,15 @@ Evaluation and provenance log for the v2 `gated_workspace` adapter (`runs/v2_cod
 |---|---:|---:|---:|---:|---|
 | **[HumanEval+ (`n=164`, 80×, `<think>`)](v2_coder/eval_public/humaneval_plus.jsonl)** | `150/164` (`91.5%`, `4` caps, `725` tok) | **`153/164` (`93.3%`, `+1.8 pp`, `1` cap, `591` tok)** | `150/164` (`91.5%`, `2` caps) | `148/164` (`90.2%`) | **`18% faster`** (`16.1 s` vs `19.5 s`) |
 | **[MBPP+ (`n=378`, 80×, `<think>`)](v2_coder/eval_public/mbpp_plus.jsonl)** | `312/378` (`82.5%`, `0` caps, `589` tok) | **`313/378` (`82.8%`, `+0.3 pp`, `+10/-9`, `599` tok)** | — | *queued overnight* | `~1.0×` (`16.3 s` vs `15.9 s`) |
-| **[AIME 2022–2024 (`n=90`, `4k` cap, OOD)](v2_coder/eval_public/aime.jsonl)** | `46/90` (`51.1%`, `31` caps, `3,377` tok) | **`50/90` (`55.6%`, `+4.4 pp`, `3,243` tok)** | **`50/90` (`55.6%`, `25` caps `-19%`)** | *queued (`16k` grid)* | **`3% faster`** (`88.4 s` vs `91.0 s`) |
-| **↳ AIME 2024 (`n=30`, `4k` cap, OOD)** | `16/30` (`53.3%`, `10` caps) | **`18/30` (`60.0%`, `+6.7 pp`)** | **`19/30` (`63.3%`, `+10.0 pp`, `7` caps)** | *queued (`16k` grid)* | Monotonic `T=1 → 2 → 3` scaling |
+| **[AIME 2022–2024 (`n=90`, `4k`-capped greedy)](v2_coder/eval_public/aime.jsonl)** | `46/90` (`51.1%`, `31` caps, `3,377` tok) | **`50/90` (`55.6%`, `+4.4 pp`, `3,243` tok)** | **`50/90` (`55.6%`, `25` caps `-19%`)** | — | **`3% faster`** (`88.4 s` vs `91.0 s`) |
+| **↳ AIME 2024 (`n=30`, `4k`-capped greedy)** | `16/30` (`53.3%`, `10` caps) | **`18/30` (`60.0%`, `+6.7 pp`)** | **`19/30` (`63.3%`, `+10.0 pp`, `7` caps)** | — | Monotonic `T=1 → 2 → 3` scaling |
+| **[AIME 2024 (`n=30`, `16k`-capped greedy)](v2_coder/eval_public/aime_2024_16k.jsonl)** | `23/30` (`76.7%`, `12` caps, `9.6k` tok; `18/18` finished) | `21/30` (`70.0%`, `10` caps; `20/20` finished) | **`25/30` (`83.3%`, `+6.7 pp`, `8` caps, `-13%` tok; `22/22` finished)** | — | `T=3` solves `+4` more inside `16k` |
+| **[AIME 2025 (`n=30`, `16k`-capped greedy)](v2_coder/eval_public/aime_2025_16k.jsonl)** | `20/30` (`66.7%`, `12` caps, `10.2k` tok; `17/18` finished) | `20/30` (`66.7%`, `11` caps, `-14.5%` tok; `18/19` finished) | **`21/30` (`70.0%`, `+3.3 pp`, `10` caps, `-14.4%` tok; `20/20` finished)** | *running official `64k` sampled* | `T=2` **`14% faster`**; `T=3` `20/20` finished |
 | **[GSM8K Visible CoT (`n=45`, `1024`-tok)](v2_coder/eval_gsm8k_cot/gsm8k_cot.jsonl)** | `44/45` (`97.8%`, `398` tok) | **`45/45` (`100.0%`, `-50%` tok, `201` tok)** | **`45/45` (`100.0%`)** | `485/500` (`97.0%`) | **`1.9× faster`** (`5.5 s` vs `10.7 s`) |
 | **[GSM8K Thinking (`n=45`, `1024`-tok)](v2_coder/eval_gsm8k_think/gsm8k_cot.jsonl)** | `44/45` (`97.8%`, `1` cap, `350` tok) | **`45/45` (`100.0%`, `0` caps, `350` tok)** | `44/45` (`97.8%`, `0` caps) | — | `~1.0×` (`9.5 s` vs `9.4 s`) |
-| **LiveCodeBench v6 (`n=175`, `3k` cap)** | `93/175` (`53.1%`, `42` caps, `2,100` tok) | **`90/168` (`53.6%`, `+0.5 pp`)** | *replaced by `16k` grid* | *queued (`16k` grid)* | `16k` uncapped grid running overnight |
+| **LiveCodeBench v6 (`n=175`, `3k`-capped greedy)** | `93/175` (`53.1%`, `42` caps, `2,100` tok) | **`90/168` (`53.6%`, `+0.5 pp`)** | — | — | Tight `3k` cap |
+| **LiveCodeBench v6 (`n=148/175`, `16k`-capped greedy)** | `71/148` (`48.0%`; `35/61` front + `36/87` back) | *stopped → official `32k`* | — | *queued (`32k`)* | Superseded by official `32k` sampled |
+| **GPQA Diamond (`n=136/198`, `16k`-capped greedy)** | `94/136` (`69.1%`, `30.1 tok/s` M2 Max) | *stopped → official `32k`* | — | *queued (`32k`)* | Superseded by official `32k` sampled |
 | **[MBPP+ Direct (`n=378`, thinking off)](v2_coder/eval_public/mbpp_plus_direct.jsonl)** | **`293/378` (`77.5%`, `9` caps, `100` tok)** | `284/378` (`75.1%`, `-2.4 pp`, **`0` caps**, **`49` tok**) | — | *queued overnight* | **`2.0× faster`** (`1.35 s` vs `2.71 s`; **`28%` batch**) |
 | **[HumanEval+ Direct (`n=164`, thinking off)](v2_coder/eval_public/humaneval_plus_direct.jsonl)** | **`154/164` (`93.9%`, `3` caps, `254` tok)** | `142/164` (`86.6%`, `-7.3 pp`, **`1` cap**, `204` tok) | — | *queued overnight* | **`19% faster`** (`5.55 s` vs `6.83 s`) |
 
@@ -40,16 +57,24 @@ Evaluation and provenance log for the v2 `gated_workspace` adapter (`runs/v2_cod
    - **MBPP+ Direct:** `T=1` **`293/378` (`77.5%`, `9` caps, `100.4` tok, `669.9 s`)** vs. `T=2` `284/378` (`75.1%`, `-2.4 pp`, `+10/-19`, **`0` caps**, **`49.4` tok `-51%`**, **`480.7 s` = `28%` faster**).
    - **HumanEval+ Direct:** `T=1` **`154/164` (`93.9%`, `3` caps, `253.5` tok)** vs. `T=2` `142/164` (`86.6%`, `-7.3 pp`, `+4/-16`, **`1` cap**, `203.7` tok `-20%`).
 
-4. **AIME 2022–2024 (`n=90`, `4k` cap, `thinking=True`, `effort=medium` — COMPLETE, ZERO AIME training data):**
+4. **AIME 2022–2024 (`n=90`, `4k` cap, `thinking=True`, `effort=medium`, greedy — COMPLETE, ZERO AIME training data):**
    - `T=1`: `46/90` (`51.1%`) — `2022: 15/30`, `2023: 15/30`, `2024: 16/30 (53.3%)`, `31` caps, `3,376.7` tok, `131.6 tok/s` (`25.7 s/item`).
    - **`T=2`:** **`50/90` (`55.6%`, `+4.4 pp`, `+12/-8`)** — `2022: 17/30`, `2023: 15/30`, **`2024: 18/30 (60.0%, +6.7 pp)`**, `32` caps, `3,243.2` tok, `101.6 tok/s` (`31.9 s/item`, `88.4 s` vs `91.0 s` B=1 = `3% faster`).
    - **`T=3`:** **`50/90` (`55.6%`, `+4.4 pp`, `+11/-7`)** — `2022: 15/30`, `2023: 16/30`, **`2024: 19/30 (63.3%, +10.0 pp, +6/-3)`**, **`25` caps (`-19%`)**, **`3,210.5` tok**, `86.0 tok/s` (`37.3 s/item`).
 
-### Overnight 3-Mac Comparable Grid (In Progress — Unmodified Base `Inkling-2-Mini` Included)
+5. **Overnight `16k`-Capped Greedy `xhigh` Runs (Superseded by Official `64k/32k` Sampled Runs Below):**
+   - **AIME 2024 (`n=30`, `16k`-capped greedy, COMPLETE):** `T=1`: `23/30` (`76.7%`, `12` caps, `9,635` tok, `18/18 = 100%` on finished) · `T=2`: `21/30` (`70.0%`, `10` caps, `9,250` tok, `20/20 = 100%` on finished) · **`T=3`**: **`25/30` (`83.3%`, `+6.7 pp`, `8` caps `-33%`, `8,380` tok `-13.0%`, `22/22 = 100%` on finished)**.
+   - **AIME 2025 (`n=30`, `16k`-capped greedy, COMPLETE):** `T=1`: `20/30` (`66.7%`, `12` caps, `10,177` tok, `17/18 = 94.4%` on finished) · `T=2`: `20/30` (`66.7%`, `11` caps, `8,706` tok `-14.5%`, `18/19 = 94.7%` on finished) · **`T=3`**: **`21/30` (`70.0%`, `+3.3 pp`, `10` caps `-17%`, `8,709` tok `-14.4%`, `20/20 = 100%` on finished)**.
+   - **Combined AIME 24+25 (`n=60`, `16k`-capped greedy):** `T=1` `43/60` (`71.7%`, `24` caps) vs. **`T=3` `46/60` (`76.7%`, `+5.0 pp`, `18` caps `-25%`, `-13.7%` tokens, `42/42 = 100.0%` on finished items)**.
+   - **Partial `16k`-capped greedy runs stopped to switch to official `32k` sampled settings:** `GPQA Diamond T=1` (`94/136 = 69.1%` at `30.1 tok/s`), `LiveCodeBench v6 16k T=1` (`35/61` front half + `36/87` back half = `71/148 = 48.0%`).
 
-- **M5 Max (`128 GB`):** `HumanEval+ Direct` (**COMPLETE**), `MBPP+ Direct` (**COMPLETE**), `MBPP+ Think` (**COMPLETE**) → **`16k AIME 2024 & 2025` (`T=1, 2, 3`, running now!)** → `16k LiveCodeBench v6` (`88..174`, `T=1, 2`) → **Unmodified Base `thinkingmachines/Inkling-2-Mini` (`3p`)** across all 8 benchmarks.
-- **M2 Max (`64 GB`):** `16k GPQA Diamond` (`n=198`, `xhigh`, `T=1, 2`; `T=1` at `32/198 = 96.9%`, `28.9 tok/s`).
-- **M1 Ultra (`128 GB`):** `16k LiveCodeBench v6` (`0..87`, `xhigh`, `T=1, 2`, `conc=4`, `4h` timeout).
+### Official-Settings Comparable Grid (Running Now — Interleaved Across 3 Macs)
+
+> **Official Leaderboard Settings (`generation_config.json`):** `temperature=1.0`, `top_p=0.95`, `top_k=20`, `effort=xhigh`, `max_tokens=65536` (AIME 2025) / `32768` (GPQA Diamond & LiveCodeBench v6). Replaced earlier `16k` greedy runs which truncated `~40%` of `xhigh` AIME items mid-thought.
+
+- **M5 Max (`128 GB`):** **Interleaved fast-results queue:** `AIME 2025 Official` (`n=30`, `64k`, `temp=1.0`: `T=1 → T=2 → T=3 → Base Inkling-2-Mini`) → **Base `Inkling-2-Mini`** on `HumanEval+ Direct`, `MBPP+ Direct`, `MBPP+ Think` → `LiveCodeBench v6 Official` (`88..174`, `32k`, `T=1 → T=2 → Base Inkling`) → `GPQA Diamond Official` (`Base Inkling`).
+- **M2 Max (`64 GB`):** `GPQA Diamond Official` (`n=198`, `32k`, `temp=1.0`, `conc=6`: `T=1 → T=2`).
+- **M1 Ultra (`128 GB`):** `LiveCodeBench v6 Official` (`0..87`, `32k`, `temp=1.0`, `conc=4`: `T=1 → T=2`).
 
 ---
 

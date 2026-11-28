@@ -1,17 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="780" viewBox="0 0 1400 780">
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="760" viewBox="0 0 1060 760">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#080D1A"/>
-      <stop offset="55%" stop-color="#0D1528"/>
-      <stop offset="100%" stop-color="#090F1E"/>
+      <stop offset="0%" stop-color="#090F1D"/>
+      <stop offset="55%" stop-color="#0E172B"/>
+      <stop offset="100%" stop-color="#091020"/>
     </linearGradient>
-    <radialGradient id="topGlow" cx="16%" cy="0%" r="55%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
+    <radialGradient id="topGlow" cx="18%" cy="0%" r="58%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.13"/>
       <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="rightGlow" cx="88%" cy="18%" r="48%">
-      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="t2Grad" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#0284C7"/>
@@ -29,100 +25,87 @@
       <stop offset="0%" stop-color="#059669"/>
       <stop offset="100%" stop-color="#34D399"/>
     </linearGradient>
-    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#D97706"/>
-      <stop offset="100%" stop-color="#F59E0B"/>
-    </linearGradient>
-    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#38BDF8"/>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38BDF8"/>
     </marker>
-    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#A78BFA"/>
-    </marker>
-    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#FB7185"/>
+    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#A78BFA"/>
     </marker>
   </defs>
 
-  <rect width="1400" height="780" fill="url(#bgGrad)"/>
-  <rect width="1400" height="780" fill="url(#topGlow)"/>
-  <rect width="1400" height="780" fill="url(#rightGlow)"/>
+  <rect width="1060" height="760" fill="url(#bgGrad)"/>
+  <rect width="1060" height="760" fill="url(#topGlow)"/>
 
   <!-- Header -->
-  <rect x="48" y="34" width="10" height="10" rx="2.5" fill="#38BDF8"/>
-  <text x="68" y="43" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600" letter-spacing="1.6" fill="#38BDF8">THREE-WAY MODEL COMPARISON &amp; ARCHITECTURE</text>
-  <text x="48" y="84" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="31" font-weight="700" fill="#F8FAFC" letter-spacing="-0.4">Qwen3.8-27B Base vs. Looped Qwen3.8-27B v2 vs. Inkling-2-Mini</text>
-  <text x="48" y="112" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">A ~1 GB drop-in overlay on stock Qwen3.8-27B trained in 600 steps on a single 128 GB Mac (47.7 GB peak RAM).</text>
-  <line x1="48" y1="130" x2="1352" y2="130" stroke="#243154" stroke-width="1"/>
+  <rect x="36" y="32" width="11" height="11" rx="3" fill="#38BDF8"/>
+  <text x="56" y="42" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="13" font-weight="700" letter-spacing="1.4" fill="#38BDF8">ARCHITECTURE &amp; ZERO-FORK PLUGINS</text>
+  <text x="36" y="80" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="29" font-weight="800" fill="#F8FAFC" letter-spacing="-0.4">Loop Middle Layers 24–39, Keep the 27B Model Frozen</text>
+  <text x="36" y="109" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="400" fill="#CBD5E1">Standalone plugins for mlx-serve (Apple Silicon) and vLLM (CUDA).</text>
+  <line x1="36" y1="127" x2="1024" y2="127" stroke="#28395E" stroke-width="1"/>
 
-  <rect x="48" y="152" width="1304" height="212" rx="14" fill="#11182C" stroke="#243154" stroke-width="1"/>
-<text x="74" y="182" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38BDF8">HOW LOOPED QWEN3.8-27B WORKS · +62.8M ADAPTER (0.23% OF 27B)</text>
-<rect x="74" y="210" width="214" height="96" rx="11" fill="#162038" stroke="#243154" stroke-width="1.6"/>
-<text x="181.0" y="238" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#F8FAFC">PRELUDE</text>
-<text x="181.0" y="264" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#94A3B8">Layers 0 – 23</text>
-<text x="181.0" y="288" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">Frozen Qwen3.8-27B (8-bit)</text>
-<rect x="330" y="210" width="206" height="96" rx="11" fill="#0B2438" stroke="#38BDF8" stroke-width="1.6"/>
-<text x="433.0" y="238" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">WORKSPACE ENTRY</text>
-<text x="433.0" y="264" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">62.8M Adapter</text>
-<text x="433.0" y="288" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">Per-pass gated fusion</text>
-<rect x="578" y="210" width="266" height="96" rx="11" fill="#1E163B" stroke="#A78BFA" stroke-width="1.6"/>
-<text x="711.0" y="238" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#A78BFA">RECURRENT CORE × T</text>
-<text x="711.0" y="264" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Layers 24 – 39 (16 layers)</text>
-<text x="711.0" y="288" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">Looped T=1 / 2 / 3 passes</text>
-<rect x="886" y="210" width="194" height="96" rx="11" fill="#162038" stroke="#243154" stroke-width="1.6"/>
-<text x="983.0" y="238" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#F8FAFC">CODA</text>
-<text x="983.0" y="264" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#94A3B8">Layers 40 – 63</text>
-<text x="983.0" y="288" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">Light rank-16 LoRA</text>
-<rect x="1122" y="210" width="204" height="96" rx="11" fill="#06372C" stroke="#34D399" stroke-width="1.6"/>
-<text x="1224.0" y="238" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">CALIBRATED MTP</text>
-<text x="1224.0" y="264" text-anchor="middle" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">BF16 Drafter</text>
-<text x="1224.0" y="288" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11.5" fill="#94A3B8">3.57 acc · 36.7 tok/s</text>
-<line x1="288" y1="258" x2="326" y2="258" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
-<line x1="536" y1="258" x2="574" y2="258" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
-<line x1="844" y1="258" x2="882" y2="258" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
-<line x1="1080" y1="258" x2="1118" y2="258" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
-<path d="M 711,306 L 711,338 L 433,338 L 433,310" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="6,4" marker-end="url(#arrowViolet)"/>
-<rect x="487" y="326" width="170" height="22" rx="11" fill="#11182C" stroke="#A78BFA" stroke-width="1"/>
-<text x="572" y="341" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-size="11" font-weight="700" fill="#A78BFA">Repeat pass t = 2 .. T</text>
-<rect x="48" y="386" width="1304" height="330" rx="14" fill="#11182C" stroke="#243154" stroke-width="1"/>
-<rect x="654" y="396" width="356" height="310" rx="10" fill="#0B2236" stroke="#0EA5E9" stroke-opacity="0.45" stroke-width="1.2"/>
-<text x="76" y="428" font-family="SF Mono, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="1" fill="#64748B">METRIC / CAPABILITY</text>
-<text x="368" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#94A3B8">Qwen3.8-27B Base</text>
-<text x="676" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#38BDF8">Looped Qwen3.8-27B v2 ★</text>
-<text x="1052" y="428" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F59E0B">Inkling-2-Mini (Base)</text>
-<line x1="68" y1="444" x2="1332" y2="444" stroke="#243154" stroke-width="1.2"/>
-<text x="76" y="476" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Recurrent Depth</text>
-<text x="368" y="476" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">1 pass (64 layers)</text>
-<text x="676" y="476" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">Switchable T=1 / 2 / 3 (80–96 eff.)</text>
-<text x="1052" y="476" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">3 passes (fixed 3p)</text>
-<line x1="68" y1="493" x2="1332" y2="493" stroke="#1E2B4A" stroke-width="1"/>
-<text x="76" y="519" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Release Weight Size</text>
-<text x="368" y="519" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">Base 27B (8-bit)</text>
-<text x="676" y="519" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#38BDF8">+1.0 GB drop-in overlay (0.23% params)</text>
-<text x="1052" y="519" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">Full separate model</text>
-<line x1="68" y1="536" x2="1332" y2="536" stroke="#1E2B4A" stroke-width="1"/>
-<text x="76" y="562" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">HumanEval+ (80×, &lt;think&gt;)</text>
-<text x="368" y="562" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">91.5%  (150/164 · 4 caps)</text>
-<text x="676" y="562" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">93.3%  (153/164 · 1 cap · -18.5% tok)</text>
-<text x="1052" y="562" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">90.2%  (148/164)</text>
-<line x1="68" y1="579" x2="1332" y2="579" stroke="#1E2B4A" stroke-width="1"/>
-<text x="76" y="605" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">GSM8K Accuracy</text>
-<text x="368" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">97.8%  (398 tok, n=45)</text>
-<text x="676" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">100.0%  (201 tok · -50% tok, n=45)</text>
-<text x="1052" y="605" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#F59E0B">97.0%  (485/500)</text>
-<line x1="68" y1="622" x2="1332" y2="622" stroke="#1E2B4A" stroke-width="1"/>
-<text x="76" y="648" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">AIME 2024 (4k, Zero-Shot)</text>
-<text x="368" y="648" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">53.3%  (16/30)</text>
-<text x="676" y="648" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">60.0% at T=2  ·  63.3% at T=3 (+10 pp)</text>
-<text x="1052" y="648" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#64748B">Running overnight (16k)</text>
-<line x1="68" y1="665" x2="1332" y2="665" stroke="#1E2B4A" stroke-width="1"/>
-<text x="76" y="691" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#F8FAFC">Single-Stream Speed &amp; Latency</text>
-<text x="368" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#94A3B8">37.1 tok/s · Baseline time</text>
-<text x="676" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="700" fill="#34D399">36.7 tok/s (99%) · 3%–50% faster</text>
-<text x="1052" y="691" font-family="SF Mono, Menlo, monospace" font-size="13" fill="#64748B">Running overnight</text>
+  <rect x="36" y="148" width="988" height="214" rx="14" fill="#111A2E" stroke="#28395E" stroke-width="1.2"/>
+<text x="60" y="178" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700" letter-spacing="1.1" fill="#38BDF8">TOKEN PIPELINE (ALL 64 BASE QWEN3.8-27B LAYERS STAY FROZEN)</text>
+<rect x="56" y="202" width="166" height="98" rx="11" fill="#16223B" stroke="#28395E" stroke-width="1.6"/>
+<text x="139.0" y="230" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#E2E8F0">1. ENTRY</text>
+<text x="139.0" y="258" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="800" fill="#F8FAFC">Layers 0–23</text>
+<text x="139.0" y="282" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#CBD5E1">Frozen 27B</text>
+<rect x="250" y="202" width="174" height="98" rx="11" fill="#0B2438" stroke="#38BDF8" stroke-width="1.6"/>
+<text x="337.0" y="230" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#38BDF8">2. ADAPTER</text>
+<text x="337.0" y="258" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="800" fill="#F8FAFC">240 MB (0.23%)</text>
+<text x="337.0" y="282" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#CBD5E1">Gated workspace</text>
+<rect x="452" y="202" width="206" height="98" rx="11" fill="#1E163B" stroke="#A78BFA" stroke-width="1.6"/>
+<text x="555.0" y="230" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#A78BFA">3. LOOP × 2 or 3</text>
+<text x="555.0" y="258" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="800" fill="#F8FAFC">Layers 24–39</text>
+<text x="555.0" y="282" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#CBD5E1">16 middle layers</text>
+<rect x="686" y="202" width="152" height="98" rx="11" fill="#16223B" stroke="#28395E" stroke-width="1.6"/>
+<text x="762.0" y="230" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#E2E8F0">4. EXIT</text>
+<text x="762.0" y="258" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="800" fill="#F8FAFC">Layers 40–63</text>
+<text x="762.0" y="282" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#CBD5E1">Frozen + LoRA</text>
+<rect x="866" y="202" width="138" height="98" rx="11" fill="#06372C" stroke="#34D399" stroke-width="1.6"/>
+<text x="935.0" y="230" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#34D399">5. DRAFTER</text>
+<text x="935.0" y="258" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="800" fill="#F8FAFC">BF16 MTP</text>
+<text x="935.0" y="282" text-anchor="middle" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#CBD5E1">3.57 tok/step</text>
+<line x1="222" y1="251" x2="246" y2="251" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
+<line x1="424" y1="251" x2="448" y2="251" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
+<line x1="658" y1="251" x2="682" y2="251" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
+<line x1="838" y1="251" x2="862" y2="251" stroke="#38BDF8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
+<path d="M 555,300 L 555,334 L 337,334 L 337,304" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="6,4" marker-end="url(#arrowViolet)"/>
+<rect x="366" y="322" width="160" height="24" rx="12" fill="#111A2E" stroke="#A78BFA" stroke-width="1.2"/>
+<text x="446" y="338" text-anchor="middle" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12" font-weight="700" fill="#A78BFA">Repeat pass 2 .. T</text>
+<rect x="36" y="380" width="988" height="316" rx="14" fill="#111A2E" stroke="#28395E" stroke-width="1.2"/>
+<rect x="494" y="390" width="282" height="296" rx="10" fill="#0B2236" stroke="#0EA5E9" stroke-opacity="0.5" stroke-width="1.2"/>
+<text x="60" y="418" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">SPEC / SUITE</text>
+<text x="270" y="418" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Stock Qwen3.8</text>
+<text x="508" y="418" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#38BDF8">Looped Qwen3.8 ★</text>
+<text x="804" y="418" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700" fill="#FBBF24">Inkling-2-Mini</text>
+<line x1="54" y1="432" x2="1006" y2="432" stroke="#28395E" stroke-width="1.2"/>
+<text x="60" y="463" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#F8FAFC">Architecture</text>
+<text x="270" y="463" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#E2E8F0">27B · 1 pass</text>
+<text x="508" y="463" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#38BDF8">Frozen 27B + 240 MB loop</text>
+<text x="804" y="463" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#FBBF24">Baseline 3-pass MoE</text>
+<line x1="54" y1="485" x2="1006" y2="485" stroke="#1E2D4D" stroke-width="1"/>
+<text x="60" y="511" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#F8FAFC">LiveCodeBench v6</text>
+<text x="270" y="511" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#E2E8F0">72.6% (31.6k)</text>
+<text x="508" y="511" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#34D399">78.9% 80k · 85.0% v3.1 64k</text>
+<text x="804" y="511" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#FBBF24">82.3% (23.2k)</text>
+<line x1="54" y1="533" x2="1006" y2="533" stroke="#1E2D4D" stroke-width="1"/>
+<text x="60" y="559" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#F8FAFC">AIME 24 / 25</text>
+<text x="270" y="559" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#E2E8F0">93.3% / 90.0%</text>
+<text x="508" y="559" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#34D399">96.7% / 90.0% (3p+CD, -49% tok)</text>
+<text x="804" y="559" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#FBBF24">96.7% AIME 25</text>
+<line x1="54" y1="581" x2="1006" y2="581" stroke="#1E2D4D" stroke-width="1"/>
+<text x="60" y="607" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#F8FAFC">MBPP+ Direct</text>
+<text x="270" y="607" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#E2E8F0">77.5% (108 tok)</text>
+<text x="508" y="607" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#34D399">79.6% (93 tok · +2.1)</text>
+<text x="804" y="607" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#FBBF24">77.8% (395 tok)</text>
+<line x1="54" y1="629" x2="1006" y2="629" stroke="#1E2D4D" stroke-width="1"/>
+<text x="60" y="655" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#F8FAFC">Serving</text>
+<text x="270" y="655" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#E2E8F0">Built-in</text>
+<text x="508" y="655" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#38BDF8">mlx-serve &amp; vLLM (+LoopCD)</text>
+<text x="804" y="655" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="14" fill="#FBBF24">Built-in</text>
 
   <!-- Footer -->
-  <line x1="48" y1="734" x2="1352" y2="734" stroke="#243154" stroke-width="1"/>
-  <text x="48" y="758" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#64748B">All evaluations greedy (temp=0) · Public benchmarks only · Unmodified Base Inkling-2-Mini snapshot ed40e7da</text>
-  <text x="1352" y="758" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="12" fill="#94A3B8">github.com/jasontitus/loopedqwen</text>
+  <line x1="36" y1="716" x2="1024" y2="716" stroke="#28395E" stroke-width="1"/>
+  <text x="36" y="741" font-family="SF Pro Display, Inter, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#CBD5E1">Works on 4-bit, 8-bit, FP8, or BF16 Qwen3.8-27B weights</text>
+  <text x="1024" y="741" text-anchor="end" font-family="SF Mono, JetBrains Mono, Menlo, monospace" font-size="12.5" font-weight="600" fill="#38BDF8">huggingface.co/sliderforthewin/Looped-Qwen3.8-27B</text>
 </svg>

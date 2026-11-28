@@ -1,0 +1,461 @@
+//! Looped Qwen3.8 (`LoopedQwen38` v3) outside plugin claim, config parser, and hybrid GDN+GQA cache layout.
+//! MLX-free (discovery runs `claims` and `parse` with no GPU device).
+//!
+//! Claims:
+//! - `.by_type` on `"looped_qwen38"` (used by `mlx-serve plugin check` and explicit packs).
+//! - `.by_marker` on `"qwen3_5"` / `"qwen3_5_text"` ONLY when `loop_adapter.safetensors` or `"looped_qwen"` is present,
+//!   leaving standard un-looped Qwen3.5 / 3.6 / 3.8 packs untouched on `mlx-serve`'s built-in `qwen3_5` plugin.
+
+const std = @import("std");
+const kit = @import("mlx_serve");
+const abi = kit.abi.plugin;
+const common = kit.abi.common;
+
+pub const model_types = [_][]const u8{ "looped_qwen38" };
+
+pub fn claims(model_type: abi.Str, config_json: abi.Str, dir: *const abi.PackDir) callconv(.c) common.Claim {
+    const mt = model_type.slice();
+    if (std.mem.eql(u8, mt, "looped_qwen38")) return .by_type;
+    if (std.mem.eql(u8, mt, "qwen3_5") or std.mem.eql(u8, mt, "qwen3_5_text")) {
+        if (dir.has("loop_adapter.safetensors") or std.mem.indexOf(u8, config_json.slice(), "\"looped_qwen\"") != null) {
+            return .by_marker;
+        }
+    }
+    return .no;
+}
+
+pub const LoopConfig = struct {
+    num_passes: u32 = 2,
+    core_start: u32 = 24,
+    core_end: u32 = 40,
+    coda_lora_layers: u32 = 12,
+    lora_alpha: f32 = 32.0,
+    mtp_pre_norm: bool = true,
+};
+
+pub const Config = struct {
+    vocab_size: u32,
+    hidden_size: u32,
+    intermediate_size: u32,
+    num_hidden_layers: u32,
+    num_attention_heads: u32,
+    num_key_value_heads: u32,
+    head_dim: u32,
+    rms_norm_eps: f32,
+    rope_theta: f32,
+    partial_rotary_factor: f32 = 1.0,
+    max_position_embeddings: u32 = 0,
+    query_pre_attn_scalar: u32,
+    tie_word_embeddings: bool = false,
+    full_attention_interval: u32,
+    linear_num_key_heads: u32,
+    linear_num_value_heads: u32,
+    linear_key_head_dim: u32,
+    linear_value_head_dim: u32,
+    linear_conv_kernel_dim: u32,
+    quant: abi.Quant = .{},
+    loop: LoopConfig = .{},
+    has_mtp: bool = false,
+    inv_freq: []f64 = &.{},
+
+    /// Physical trunk layer `i` is a GatedDeltaNet layer (every `full_attention_interval`-th is full attention).
+    pub fn linear(c: *const Config, i: u32) bool {
+        return (i + 1) % c.full_attention_interval != 0;
+    }
+
+    /// Maps logical cache slot `slot` (0..cacheLayers()-1) back to physical trunk layer `0..num_hidden_layers-1`.
+    pub fn physLayer(c: *const Config, slot: u32) u32 {
+        const lp = c.loop;
+        if (slot < lp.core_start) return slot;
+        const core_len = lp.core_end - lp.core_start;
+        const core_span = lp.num_passes * core_len;
+        if (slot < lp.core_start + core_span) {
+            return lp.core_start + (slot - lp.core_start) % core_len;
+        }
+        return lp.core_end + (slot - lp.core_start - core_span);
+    }
+
+    pub fn linearSlot(c: *const Config, slot: u32) bool {
+        return c.linear(c.physLayer(slot));
+    }
+
+    /// Total logical KV / GDN cache slots across prelude + T * core + coda.
+    pub fn cacheLayers(c: *const Config) u32 {
+        const lp = c.loop;
+        const core_len = lp.core_end - lp.core_start;
+        return lp.core_start + lp.num_passes * core_len + (c.num_hidden_layers - lp.core_end);
+    }
+
+    pub fn ropeDims(c: *const Config) u32 {
+        return @intFromFloat(@as(f32, @floatFromInt(c.head_dim)) * c.partial_rotary_factor);
+    }
+
+    pub fn layoutNamespace(c: *const Config) []const u8 {
+        return switch (c.loop.num_passes) {
+            1 => "looped-qwen38-t1",
+            2 => "looped-qwen38-t2",
+            3 => "looped-qwen38-t3",
+            4 => "looped-qwen38-t4",
+            else => "looped-qwen38-tn",
+        };
+    }
+};
+
+const gpa = std.heap.c_allocator;
+
+fn unsupported(comptime why: []const u8) abi.Verdict {
+    return abi.Verdict.refuse(.unsupported, "looped_qwen38: " ++ why);
+}
+
+fn failed(comptime why: []const u8) abi.Verdict {
+    return abi.Verdict.refuse(.failed, "looped_qwen38: " ++ why);
+}
+
+fn field(o: std.json.ObjectMap, key: []const u8) ?std.json.Value {
+    const v = o.get(key) orelse return null;
+    return if (v == .null) null else v;
+}
+
+fn int(v: ?std.json.Value) ?u32 {
+    const x = v orelse return null;
+    if (x != .integer) return null;
+    return std.math.cast(u32, x.integer);
+}
+
+fn float(v: ?std.json.Value) ?f64 {
+    const x = v orelse return null;
+    const f: f64 = switch (x) {
+        .integer => |i| @floatFromInt(i),
+        .float => |fl| fl,
+        else => return null,
+    };
+    return if (std.math.isFinite(f)) f else null;
+}
+
+fn boolean(v: ?std.json.Value) ?bool {
+    const x = v orelse return null;
+    return if (x == .bool) x.bool else null;
+}
+
+fn ropeTheta(cfg: std.json.ObjectMap) ?f64 {
+    var theta = float(field(cfg, "rope_theta"));
+    if (field(cfg, "rope_parameters")) |rp| if (rp == .object) if (float(field(rp.object, "rope_theta"))) |t| {
+        theta = t;
+    };
+    return theta;
+}
+
+fn partialRotary(cfg: std.json.ObjectMap) ?f64 {
+    var p: f64 = 1.0;
+    if (field(cfg, "partial_rotary_factor")) |v| {
+        p = float(v) orelse return null;
+    }
+    if (field(cfg, "rope_parameters")) |rp| if (rp == .object) if (field(rp.object, "partial_rotary_factor")) |v| {
+        p = float(v) orelse return null;
+    };
+    return p;
+}
+
+fn quantMode(name: []const u8) ?abi.QuantMode {
+    inline for (.{ .affine, .nvfp4, .mxfp4, .mxfp8 }) |m| if (std.mem.eql(u8, name, @tagName(m))) return m;
+    return null;
+}
+
+fn quantizationOf(root: std.json.ObjectMap) ?abi.Quant {
+    const q = field(root, "quantization") orelse field(root, "quantization_config") orelse return .{};
+    if (q != .object) return null;
+    var out: abi.Quant = .{
+        .bits = std.math.cast(u8, int(field(q.object, "bits")) orelse 0) orelse return null,
+        .group_size = 64,
+        .mode = .affine,
+    };
+    if (field(q.object, "group_size")) |g| out.group_size = int(g) orelse return null;
+    if (field(q.object, "mode")) |m| if (m == .string) {
+        out.mode = quantMode(m.string) orelse return null;
+    };
+    return if (out.bits == 0) .{} else out;
+}
+
+fn readEnvPasses() ?u32 {
+    inline for (.{ "LOOPED_QWEN38_NUM_PASSES", "LOOPED_QWEN_NUM_PASSES" }) |name| {
+        if (std.c.getenv(name)) |raw| {
+            const s = std.mem.span(raw);
+            if (s.len > 0) {
+                if (std.fmt.parseInt(u32, s, 10) catch null) |v| {
+                    if (v >= 1 and v <= 8) return v;
+                }
+            }
+        }
+    }
+    return null;
+}
+
+fn parseLoop(root: std.json.ObjectMap, cfg: std.json.ObjectMap, n_layers: u32) ?LoopConfig {
+    var lp: LoopConfig = .{
+        .num_passes = 2,
+        .core_start = if (n_layers >= 64) 24 else n_layers / 4,
+        .core_end = if (n_layers >= 64) 40 else (3 * n_layers) / 4,
+        .coda_lora_layers = if (n_layers >= 64) 12 else n_layers - ((3 * n_layers) / 4),
+        .lora_alpha = 32.0,
+        .mtp_pre_norm = true,
+    };
+    const lobj_val = field(root, "looped_qwen") orelse field(cfg, "looped_qwen");
+    if (lobj_val) |lv| {
+        if (lv != .object) return null;
+        const lo = lv.object;
+        if (int(field(lo, "num_passes"))) |v| lp.num_passes = v;
+        if (int(field(lo, "core_start"))) |v| lp.core_start = v;
+        if (int(field(lo, "core_end"))) |v| lp.core_end = v;
+        if (int(field(lo, "coda_lora_layers"))) |v| lp.coda_lora_layers = v;
+        if (float(field(lo, "lora_alpha"))) |v| lp.lora_alpha = @floatCast(v);
+        if (boolean(field(lo, "mtp_pre_norm"))) |v| lp.mtp_pre_norm = v;
+    }
+    if (readEnvPasses()) |override_t| lp.num_passes = override_t;
+    if (lp.num_passes == 0 or lp.num_passes > 8) return null;
+    if (lp.core_end <= lp.core_start or lp.core_end > n_layers) return null;
+    return lp;
+}
+
+fn checkpointBytes(c: *const Config) u64 {
+    var linear_slots: u64 = 0;
+    const total = c.cacheLayers();
+    for (0..total) |i| {
+        if (c.linearSlot(@intCast(i))) linear_slots += 1;
+    }
+    const state: u64 = @as(u64, c.linear_num_value_heads) * c.linear_value_head_dim * c.linear_key_head_dim * 2;
+    const conv_dim: u64 = 2 * @as(u64, c.linear_num_key_heads) * c.linear_key_head_dim + @as(u64, c.linear_num_value_heads) * c.linear_value_head_dim;
+    return linear_slots * (state + (c.linear_conv_kernel_dim - 1) * conv_dim * 2);
+}
+
+pub fn parse(dir: *const abi.PackDir, config_json: abi.Str, settings_json: abi.Str, span: ?*const abi.LayerSpan, stub: bool, out: *abi.Parsed) callconv(.c) abi.Verdict {
+    _ = settings_json;
+    if (span != null) return unsupported("no layer span");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const parsed_val = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), config_json.slice(), .{}) catch
+        return failed("config.json does not parse");
+    if (parsed_val != .object) return failed("config.json is not an object");
+    const root = parsed_val.object;
+    const mt_val = field(root, "model_type") orelse return unsupported("missing model_type");
+    if (mt_val != .string) return unsupported("invalid model_type");
+    const mt = mt_val.string;
+    const is_own_type = std.mem.eql(u8, mt, "looped_qwen38");
+    const is_qwen35 = std.mem.eql(u8, mt, "qwen3_5") or std.mem.eql(u8, mt, "qwen3_5_text");
+    if (!is_own_type and !is_qwen35) return unsupported("unsupported model_type");
+    if (is_qwen35 and !dir.has("loop_adapter.safetensors") and field(root, "looped_qwen") == null) {
+        return unsupported("not a looped_qwen pack");
+    }
+
+    const cfg = if (field(root, "text_config")) |tc| (if (tc == .object) tc.object else return failed("bad text_config")) else root;
+    if (field(cfg, "num_experts")) |e| if ((int(e) orelse 0) > 0) return unsupported("MoE not supported by looped_qwen38");
+
+    var c: Config = .{
+        .vocab_size = int(field(cfg, "vocab_size")) orelse return failed("vocab_size"),
+        .hidden_size = int(field(cfg, "hidden_size")) orelse return failed("hidden_size"),
+        .intermediate_size = int(field(cfg, "intermediate_size")) orelse return failed("intermediate_size"),
+        .num_hidden_layers = int(field(cfg, "num_hidden_layers")) orelse return failed("num_hidden_layers"),
+        .num_attention_heads = int(field(cfg, "num_attention_heads")) orelse return failed("num_attention_heads"),
+        .num_key_value_heads = int(field(cfg, "num_key_value_heads")) orelse return failed("num_key_value_heads"),
+        .head_dim = int(field(cfg, "head_dim")) orelse return failed("head_dim"),
+        .rms_norm_eps = @floatCast(float(field(cfg, "rms_norm_eps")) orelse 1e-6),
+        .rope_theta = @floatCast(ropeTheta(cfg) orelse 10000000.0),
+        .query_pre_attn_scalar = 0,
+        .full_attention_interval = int(field(cfg, "full_attention_interval")) orelse 4,
+        .linear_num_key_heads = int(field(cfg, "linear_num_key_heads")) orelse return failed("linear_num_key_heads"),
+        .linear_num_value_heads = int(field(cfg, "linear_num_value_heads")) orelse return failed("linear_num_value_heads"),
+        .linear_key_head_dim = int(field(cfg, "linear_key_head_dim")) orelse return failed("linear_key_head_dim"),
+        .linear_value_head_dim = int(field(cfg, "linear_value_head_dim")) orelse return failed("linear_value_head_dim"),
+        .linear_conv_kernel_dim = int(field(cfg, "linear_conv_kernel_dim")) orelse 4,
+    };
+    if (c.vocab_size == 0 or c.vocab_size > 1 << 22 or c.hidden_size == 0 or c.hidden_size > 1 << 16 or
+        c.intermediate_size == 0 or c.num_hidden_layers < 2 or c.num_hidden_layers > 256 or
+        c.num_attention_heads == 0 or c.num_key_value_heads == 0 or c.num_attention_heads % c.num_key_value_heads != 0 or
+        c.head_dim == 0 or c.head_dim % 2 != 0 or c.head_dim > 512 or c.full_attention_interval == 0 or
+        c.linear_num_key_heads == 0 or c.linear_num_value_heads % c.linear_num_key_heads != 0 or
+        c.linear_key_head_dim == 0 or c.linear_value_head_dim == 0 or c.linear_conv_kernel_dim < 2 or
+        !(c.rms_norm_eps > 0) or !(c.rope_theta > 0))
+    {
+        return failed("dimensions out of range");
+    }
+    c.query_pre_attn_scalar = if (field(cfg, "query_pre_attn_scalar")) |v| int(v) orelse return failed("query_pre_attn_scalar") else c.head_dim;
+    if (c.query_pre_attn_scalar == 0) return failed("query_pre_attn_scalar");
+    c.partial_rotary_factor = @floatCast(partialRotary(cfg) orelse return failed("partial_rotary_factor"));
+    if (c.partial_rotary_factor <= 0 or c.partial_rotary_factor > 1.0 or c.ropeDims() == 0 or c.ropeDims() % 2 != 0) {
+        return failed("partial_rotary_factor");
+    }
+    c.max_position_embeddings = int(field(cfg, "max_position_embeddings")) orelse int(field(root, "max_position_embeddings")) orelse 40960;
+    if (boolean(field(root, "tie_word_embeddings"))) |t| c.tie_word_embeddings = t;
+    if (boolean(field(cfg, "tie_word_embeddings"))) |t| c.tie_word_embeddings = t;
+    c.quant = quantizationOf(root) orelse return unsupported("quantization");
+    c.loop = parseLoop(root, cfg, c.num_hidden_layers) orelse return failed("invalid looped_qwen block");
+    if (c.cacheLayers() > 128) return failed("expanded cache layers exceed 128");
+    c.has_mtp = dir.has("model-mtp.safetensors") or dir.has("mtp/weights.safetensors");
+
+    const total_slots = c.cacheLayers();
+    var p: abi.Parsed = .{
+        .caps = .{
+            .batches_decode = true,
+            .exact_resumed = true,
+            .dflash_capture = true,
+            .merged_state = true,
+        },
+    };
+    p.cache.layout_namespace = abi.Str.of(c.layoutNamespace());
+    p.cache.ssm_state = .{
+        .entries = total_slots,
+        .dtype = .bf16,
+        .checkpoint_bytes = checkpointBytes(&c),
+    };
+    if (c.has_mtp) {
+        p.spec = .{
+            .mtp_layout = .sidecar,
+            .head_reads_final_norm = !c.loop.mtp_pre_norm,
+        };
+    }
+
+    const s = &p.shell;
+    s.* = .{
+        .vocab_size = c.vocab_size,
+        .hidden_size = c.hidden_size,
+        .intermediate_size = c.intermediate_size,
+        .num_hidden_layers = total_slots,
+        .num_attention_heads = c.num_attention_heads,
+        .num_key_value_heads = c.num_key_value_heads,
+        .head_dim = c.head_dim,
+        .max_position_embeddings = c.max_position_embeddings,
+        .context_cap = c.max_position_embeddings,
+        .act_dtype = .bf16,
+        .state_dtype = .bf16,
+        .quant = c.quant,
+        .model_type = abi.Str.of(model_types[0]),
+    };
+    if (field(cfg, "bos_token_id")) |v| if (v == .integer and v.integer >= 0) {
+        s.bos = int(v) orelse return failed("bos_token_id");
+    };
+    if (field(root, "eos_token_id") orelse field(cfg, "eos_token_id")) |v| switch (v) {
+        .integer => kit.generation.addEos(s, int(v) orelse return failed("eos_token_id")),
+        .array => |arr| for (arr.items) |item| if (item == .integer) kit.generation.addEos(s, int(item) orelse return failed("eos_token_id")),
+        else => {},
+    };
+    p.chat.tool_dialect = .qwen_xml;
+    p.chat.sampling_defaults = .{ .top_k = 20, .top_p = 0.95 };
+    if (!stub) kit.generation.apply(dir, s);
+    p.chat.thinking_default = .off;
+    p.chat.reasoning_dialect = .think_tags;
+
+    var sections: [3]u32 = .{ 0, 0, 0 };
+    const vision = field(root, "vision_config") != null;
+    if (vision) {
+        if (field(cfg, "rope_parameters")) |rp| if (rp == .object) if (field(rp.object, "mrope_section")) |v| if (v == .array) {
+            for (v.array.items, 0..) |item, i| {
+                if (i >= 3) break;
+                sections[i] = int(item) orelse return failed("mrope_section");
+            }
+        };
+        if (sections[0] + sections[1] + sections[2] > 0) {
+            if (int(field(root, "image_token_id")) orelse int(field(root, "image_token_index"))) |img_id| {
+                p.placeholder_ids = .{
+                    .image = img_id,
+                    .video = int(field(root, "video_token_id")) orelse 0,
+                    .vision_start = int(field(root, "vision_start_token_id")) orelse 0,
+                    .vision_end = int(field(root, "vision_end_token_id")) orelse 0,
+                };
+            }
+        }
+    }
+
+    const cfg_out = gpa.create(Config) catch return failed("out of memory");
+    cfg_out.* = c;
+    if (vision and sections[0] + sections[1] + sections[2] > 0) {
+        const rd = c.ropeDims();
+        cfg_out.inv_freq = gpa.alloc(f64, rd / 2) catch {
+            gpa.destroy(cfg_out);
+            return failed("out of memory");
+        };
+        for (cfg_out.inv_freq, 0..) |*v, i| {
+            v.* = 1.0 / std.math.pow(f64, @floatCast(c.rope_theta), @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(rd)));
+        }
+        p.mrope = .{ .sections = sections, .rope_dims = rd, .inv_freq = .of(cfg_out.inv_freq), .mscale = 1.0 };
+    }
+    p.private = cfg_out;
+    out.* = p;
+    return .ok;
+}
+
+pub fn layout(p: *const abi.Parsed, span: ?*const abi.LayerSpan, out: [*]abi.LayerCache, cap: u32) callconv(.c) u32 {
+    if (span != null) return 0;
+    const c = of(p);
+    const n = @min(c.cacheLayers(), cap);
+    for (out[0..n], 0..) |*l, i| l.* = if (c.linearSlot(@intCast(i)))
+        .{ .kind = .linear }
+    else
+        .{ .kind = .full, .kv_heads = c.num_key_value_heads, .k_dim = c.head_dim, .v_dim = c.head_dim };
+    return n;
+}
+
+pub fn freeParsed(p: *abi.Parsed) callconv(.c) void {
+    if (p.private) |ptr| {
+        const c: *Config = @ptrCast(@alignCast(ptr));
+        if (c.inv_freq.len > 0) gpa.free(c.inv_freq);
+        gpa.destroy(c);
+    }
+    p.private = null;
+}
+
+pub fn of(p: *const abi.Parsed) *const Config {
+    return @ptrCast(@alignCast(p.private.?));
+}
+
+// ── tests ──
+
+const testing = std.testing;
+const fixture = kit.sdk.fixture;
+
+test "looped_qwen38 claims: claims looped_qwen38 by type, looped qwen3_5 by marker, and ignores plain qwen3_5" {
+    const plain_files = [_]fixture.File{
+        .{ .name = "config.json", .bytes = "{\"model_type\":\"qwen3_5\"}" },
+    };
+    const plain_mem: fixture.MemDir = .{ .files = &plain_files };
+    const plain_dir = plain_mem.packDir();
+    try testing.expectEqual(common.Claim.no, claims(abi.Str.of("qwen3_5"), abi.Str.of(plain_files[0].bytes), &plain_dir));
+    try testing.expectEqual(common.Claim.by_type, claims(abi.Str.of("looped_qwen38"), abi.Str.of("{\"model_type\":\"looped_qwen38\"}"), &plain_dir));
+
+    const looped_files = [_]fixture.File{
+        .{ .name = "config.json", .bytes = "{\"model_type\":\"qwen3_5\",\"looped_qwen\":{\"num_passes\":2}}" },
+        .{ .name = "loop_adapter.safetensors", .bytes = "" },
+    };
+    const looped_mem: fixture.MemDir = .{ .files = &looped_files };
+    const looped_dir = looped_mem.packDir();
+    try testing.expectEqual(common.Claim.by_marker, claims(abi.Str.of("qwen3_5"), abi.Str.of(looped_files[0].bytes), &looped_dir));
+}
+
+test "looped_qwen38 parse: expands 64-layer Qwen3.8 T=2 pack to 80 hybrid cache slots and detects sidecar MTP" {
+    const json =
+        \\{"model_type":"qwen3_5","eos_token_id":[248046,248044],"quantization":{"group_size":64,"bits":8,"mode":"affine"},
+        \\ "text_config":{"model_type":"qwen3_5_text","hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":64,
+        \\ "num_attention_heads":24,"num_key_value_heads":4,"head_dim":256,"vocab_size":248320,"rms_norm_eps":1e-6,
+        \\ "full_attention_interval":4,"linear_num_key_heads":16,"linear_num_value_heads":48,"linear_key_head_dim":128,
+        \\ "linear_value_head_dim":128,"linear_conv_kernel_dim":4,"max_position_embeddings":262144,"hidden_act":"silu",
+        \\ "rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.25}},
+        \\ "looped_qwen":{"core_start":24,"core_end":40,"num_passes":2,"lora_alpha":32.0,"coda_lora_layers":12,"mtp_pre_norm":true}}
+    ;
+    const files = [_]fixture.File{
+        .{ .name = "config.json", .bytes = json },
+        .{ .name = "loop_adapter.safetensors", .bytes = "" },
+        .{ .name = "model-mtp.safetensors", .bytes = "" },
+    };
+    const mem: fixture.MemDir = .{ .files = &files };
+    const dir = mem.packDir();
+    var p: abi.Parsed = .{};
+    try testing.expect(parse(&dir, abi.Str.of(json), .{}, null, true, &p).isOk());
+    defer freeParsed(&p);
+    try testing.expectEqual(@as(u32, 80), p.shell.num_hidden_layers);
+    try testing.expectEqual(@as(u32, 80), p.cache.ssm_state.entries);
+    try testing.expectEqual(abi.MtpLayout.sidecar, p.spec.mtp_layout);
+    try testing.expect(!p.spec.head_reads_final_norm);
+    var lay: [80]abi.LayerCache = undefined;
+    try testing.expectEqual(@as(u32, 80), layout(&p, null, &lay, 80));
+    try testing.expect(lay[0].kind == .linear and lay[3].kind == .full);
+    try testing.expect(lay[24].kind == .linear and lay[27].kind == .full);
+    try testing.expect(lay[40].kind == .linear and lay[43].kind == .full);
+}

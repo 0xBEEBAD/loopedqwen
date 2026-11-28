@@ -3,7 +3,9 @@ license: apache-2.0
 base_model: Qwen/Qwen3.8-27B
 tags:
   - mlx
+  - vllm
   - apple-silicon
+  - cuda
   - looped-transformer
   - recurrent-depth
   - speculative-decoding
@@ -13,55 +15,99 @@ tags:
 library_name: mlx
 ---
 
-# Looped Qwen3.8-27B v2 (`ckpt_600` + Calibrated BF16 MTP)
+# Looped Qwen3.8-27B (`v3` + Calibrated BF16 MTP + `v3.1` Stop-Guard Preview)
 
-A **62.8M-parameter (`240 MB`, `0.23%` of 27B) recurrent-depth adapter** (`gated_workspace`) plus a **calibrated 15-tensor BF16 Multi-Token Prediction (MTP) drafter (`~790 MB`)** that bolts test-time latent looping onto a frozen 8-bit `Qwen3.8-27B` backbone on Apple Silicon (`MLX` and `mlx-serve`).
+**Bringing `Inkling-2-Mini`'s recurrent latent-depth + native MTP architectural benefits to frozen `Qwen3.8-27B` via a lightweight `62.8M`-parameter (`240 MB`, `0.23%` of 27B) gated workspace adapter — served via standalone plugins for both `mlx-serve` (Apple Silicon) and `vLLM` (CUDA).**
 
-- **Zero base-weight duplication:** Symlinks against your existing `Qwen3.8-27B-8bit` checkpoint (`~1.0 GB` download total).
-- **Exact `T=1` bit-identity:** Setting `num_passes=1` reproduces stock `Qwen3.8-27B` bit-for-bit.
-- **Faster end-to-end answers at `T=2`:** Calibrated BF16 MTP achieves **`3.57` draft accepts/round (`4.57` tokens/step)**, reaching **`36.7 tok/s` single-stream on M5 Max** (`99%` of stock `T=1`'s `37.1 tok/s`) while cutting tokens by `4%–51%` across public benchmarks.
+![Public Benchmark Comparison](assets/charts/01_hero_benchmark_comparison.png)
 
-## Files & SHA-256 Provenance
+## Why This Exists
+
+`Inkling-2-Mini` (`3p`) demonstrated that looping internal transformer blocks across multiple latent passes — paired with native Multi-Token Prediction (MTP) — lets a model perform heavier computation in latent space instead of emitting tens of thousands of verbose Chain-of-Thought tokens.
+
+**Looped Qwen3.8-27B** retrofits that exact architectural synergy onto an already-trained frozen dense model (`Qwen/Qwen3.8-27B`):
+- **Zero base-weight duplication (`~1.05 GB` drop-in overlay):** Base `Qwen3.8-27B` (BF16, FP8, or 8-bit MLX) stays 100% frozen; middle layers `24..39` are wrapped in a `240 MB` per-pass `gated_workspace` adapter (`WorkspaceEntry` + `CrossPassMixer` + pass-gated rank-16 LoRA).
+- **Runtime-switchable depth (`T = 1 / 2 / 3`):** `T=1` is bit-identical to stock `Qwen3.8-27B`; `T=2` and `T=3` scale effective hybrid depth to `80` and `96` layers with zero retraining.
+- **53%–69% fewer `<think>` tokens + 99% `tok/s` parity:** Calibrating Qwen3.8's native 1-layer BF16 MTP head (`model-mtp.safetensors`) achieves **`3.57` accepted draft tokens/round** (`36.7 tok/s` vs `37.1 tok/s` stock single-stream on Apple M5 Max), finishing our 10-suite 2,321-problem H200 evaluation **3.7× faster** than stock `T=1`.
+- **Zero-fork plugins for Mac & CUDA:** Runs via standalone plugins on stock **`mlx-serve` (`v26.11.4+`)** and stock **`vLLM` (`v0.34+`)** — no custom engine forks required.
+
+---
+
+## Official `80k` Public Benchmark Scorecard (`EvalScope` + `EvalPlus`)
+
+All Thinking suites use official `Qwen/Qwen3.8-27B` parameters (`temperature=1.0, top_p=0.95, top_k=20, reasoning_effort="xhigh", max_tokens=81,920`); EvalPlus Direct suites use greedy decoding (`temperature=0.0`). Unmodified base `thinkingmachines/Inkling-2-Mini` (`3p`, snapshot `ed40e7da`) was evaluated on the same harness (`mlx-serve 26.11.4`) for local reference.
+
+| Public Benchmark (`n`) | `Qwen3.8-27B` Base (`T=1`) | Looped Unguided (`ω = 0`) | **Looped + `LoopCD-Hidden` / `v3.1` Best** | Token Delta | Base `Inkling-2-Mini` (`3p` MoE ref) |
+|---|---:|---:|---:|---:|---:|
+| **LiveCodeBench v6** (`175`, `80k`) | `72.6%` (`31,566` tok, `39` caps) | `73.1%` (`T=2`) / **`78.9%` (`15,117` tok, `T=3`, `+6.3 pp`)** | `73.3% →` **`85.0%`** *(`v3.1 T=2`, `n=60` @ `64k`)*;<br>`56.7% →` **`80.0%`** *(`T=3 + LoopCD`, `n=60` @ `24k`)* | **`-52.1%` tok** (`-34.9%` vs Ink) | `82.3%` (`23,205` tok, `15` caps) |
+| **AIME 2024 Official** (`30`, `80k`) | `93.3%` (`20,184` tok, `2` caps) | **`96.7%` (`9,526` tok `T=2` / `11,477` tok `T=3`, `0` caps)** | `83.3% →` **`93.3%` @ `24k`** *(`v3.1 T=2 + LoopCD`, `9,009` tok)* | **`-52.8%` tok** | — |
+| **AIME 2025 Official** (`30`, `80k`) | `90.0%` (`19,567` tok, `1` cap)<br>*(`73.3%` @ `24k`)* | `86.7%` (`12,255` tok `v3 T=3`; `9,137` tok `v3.1 T=3`) | `73.3% →` **`90.0%` @ `24k`** *(`v3.1 T=3 + LoopCD`, `9,957` tok)*;<br>`90.0% →` **`93.3%` @ `64k`** *(`v3.1 ckpt_300 T=2`)* | **`-49.1%` tok** | `96.7%` (`17,158` tok, `1` cap) |
+| **MMLU-Pro** (`500`, `80k`) | `82.2%` (`4,968` tok, `23` caps) | `80.0%` (`T=2`) / **`83.2%` (`1,580` tok, `T=3`, `+1.0 pp`)** | `86.0% →` **`89.3%`** *(`v3 T=3 + LoopCD`, `n=150` @ `24k`, `1,432` tok)* | **`-68.2%` tok** | — |
+| **HumanEvalFix** (`164`, `<think>`) | `98.8%` (`2,289` tok) | `93.3%` (`T=2`) / `95.1%` (`254` tok, `T=3`) | **`97.0%` (`159/164`)** *(`v3 T=3 + LoopCD`, `223` tok)*;<br>**`96.3%`** *(`v3 T=2 + LoopCD` & `v3.1 T=4`)* | **`-90.3%` tok** | — |
+| **MBPP+ Direct** (`378`, greedy) | `77.5%` (`108` tok) | **`79.6%` (`93` tok, `T=2`, `+2.1 pp`)** | **`79.6%`** *(`ω=0` on Direct)* | **`-13.9%` tok** (`-76.5%` vs Ink) | `77.8%` (`395` tok) |
+| **HumanEval+ Direct** (`164`, greedy) | `79.9%` (`255` tok, `4` caps) | **`81.7%` (`254` tok, `T=2`, `+1.8 pp`, `0` caps)** | **`81.7%`** *(`ω=0` on Direct)* | `-0.6%` tok (`-54.8%` vs Ink) | `82.9%` (`562` tok) |
+| **HumanEval+ Think** (`164`, greedy) | `81.7%` (`1,878` tok, `3` caps) | `82.3%` (`T=2`) / **`82.9%` (`640` tok, `T=3`, `+1.2 pp`)** | **`82.9%`** (`640` tok) | **`-65.9%` tok** | `90.2%` *(med. effort)* |
+| **MBPP+ Think** (`378`, greedy) | `83.6%` (`2,254` tok, `7` caps) | `83.1%` (`810` tok `T=2` / `707` tok `T=3`) | `83.1%` *(ties `24k` Base `83.1%`)* | **`-68.6%` tok** | `81.2%` (`499` tok) |
+| **GPQA Diamond** (`198`, `80k`) | `86.9%` (`18,655` tok, `18` caps)<br>*(`80.8%` @ `24k`)* | `80.8%` (`4,740` tok `T=2`) / `82.3%` (`4,940` tok `T=3`) | **Ties `24k` Base `80.8%`** in `3.6×` fewer tok;<br>`Gate-50`: `68% →` **`80%`** *(`T=3 + LoopCD`)* & **`82%`** *(`T=4`)* | **`-73.5%` tok** | `86.6%` *(pub)* (`87.5%` @ `63/72` live, `10,409` tok) |
+
+> **Update (`LoopCD-Hidden` + `v3.1`):** Special thanks to [`@beamivalice`](https://github.com/beamivalice) (author of [`sushi`](https://github.com/beamivalice/sushi)) for highlighting Apple's **LoopCD** research ([`arXiv:2610.02185`](https://arxiv.org/abs/2610.02185)) and contributing `LoopCD` support to `mlx-serve` ([`ddalcu/mlx-serve#1348`](https://github.com/ddalcu/mlx-serve/pull/1348)). Adding `LoopCD-Hidden` (`0` extra FLOPs, `0` extra cache) at `T=3` (`ω=0.15, ref="prev"`) lifts `v3.1` **`+3.2 pp` across `314` thinking items (`+15 / -5`)** and is now the default profile in `vllm_looped_qwen38`.
+
+![Token Compression & MTP Speed](assets/charts/02_speed_and_latency_breakthrough.png)
+
+![Runtime Depth Scaling & v3.1 Fix](assets/charts/03_depth_scaling_and_efficiency.png)
+
+---
+
+## Included Files & SHA-256 Provenance
 
 | File | Size | Description | SHA-256 |
 |---|---:|---|---|
-| `ckpt_600.safetensors` | `240 MB` | v2 `gated_workspace` loop adapter (682 FP32 tensors, `62,853,632` params) | `b870386115f94c0f685728471795d84ccf9be4fd1880c9de385bdebcabfeec8f` |
-| `ckpt_600.json` | `<1 KB` | Exact `LoopConfig` architecture & training metadata | `5594ac8ec4e35a543b0b17b48f746c21732909caaf16303ed5c1f8763a7ef823` |
-| `model-mtp.safetensors` | `~790 MB` | Calibrated 15-tensor BF16 native Qwen3.8 MTP head (`T=2` aligned) | *(see `SHA256SUMS`)* |
+| `ckpt_final.safetensors` | `240 MB` | **Primary `v3` adapter** (`682` tensors, `62,853,632` params; Stage 1A + 1B + Stage 2 GSPO RLVR) | `0983e9d8c0c44d8d8daa5f0f8213724a33ca6498c5bcc9dd5ee962511b918596` |
+| `ckpt_final.json` | `<1 KB` | `LoopConfig` metadata (`core_start=24, core_end=40, gated_workspace`) | `6087606feb6355523134d93e4fa12f9c9a9c3c5a3b498818a82cce525540370b` |
+| `model-mtp.safetensors` | `810 MB` | Calibrated 15-tensor BF16 native Qwen3.8 MTP speculative drafter | `e058c2481ca8b8fcad2b08b96022d6b6b50254acfcfd47efdb9ea2001fa5b77a` |
+| `v3.1/ckpt_200.safetensors` | `240 MB` | **`v3.1` stop-guard checkpoint** (`--lam-stop 0.50` + token effort buckets; recovers `+3/18` regressed GPQA items while keeping `6/6` anchors) | `f2f8e31f596384ce7ce04aba43aac76d0215a3db48dd9e9393b0cf42fd1ec1f6` |
+| `v3.1/ckpt_200.json` | `<1 KB` | `v3.1` `LoopConfig` metadata | `01e3d0977358d94aa873de978c93c2cde40e03293b8e870198fc62dff06801fb` |
+| `liblooped_qwen38.dylib` | `1.7 MB` | **Prebuilt macOS arm64 `mlx-serve` plugin** (`v0.3.0`, built against `mlx-serve v26.11.4` kit) | `34395e04c2a430f4799facb1c581bb4001c67028b109e36292a3b6c4a548aaca` |
+| `export_mlx_serve_pack.py` | `4 KB` | Zero-copy symlinked pack exporter for `mlx-serve` | *(script)* |
 
-## Public Benchmark Summary (Greedy `pass@1`, Third-Party Suites Only)
+---
 
-| Public Benchmark | Stock `Qwen3.8-27B` (`T=1`) | **Looped v2 `T=2`** | Looped v2 `T=3` | Base `Inkling-2-Mini` (`3p`) | Interactive `B=1` Time (`T=1` → `T=2`) |
-|---|---:|---:|---:|---:|---|
-| **HumanEval+ (`n=164`, 80×, `<think>`)** | `91.5%` (`150/164`) | **`93.3%` (`153/164`, `+1.8 pp`)** | `91.5%` (`150/164`) | `90.2%` (`148/164`) | `19.5 s` → **`16.1 s` (`18% faster`)** |
-| **MBPP+ (`n=378`, 80×, `<think>`)** | `82.5%` (`312/378`) | **`82.8%` (`313/378`, `+0.3 pp`)** | — | *queued* | `15.9 s` → `16.3 s` (`~1.0×`) |
-| **AIME 2022–2024 (`n=90`, `4k` cap, zero-shot OOD)** | `51.1%` (`46/90`) | **`55.6%` (`50/90`, `+4.4 pp`)** | **`55.6%` (`50/90`, `-19%` caps)** | *pending `16k` grid* | `91.0 s` → **`88.4 s` (`3% faster`)** |
-| **↳ AIME 2024 (`n=30`, `4k` cap, zero-shot OOD)** | `53.3%` (`16/30`) | **`60.0%` (`18/30`, `+6.7 pp`)** | **`63.3%` (`19/30`, `+10.0 pp`)** | *pending `16k` grid* | Monotonic depth scaling |
-| **GSM8K Visible CoT (`n=45`, `1024`-tok)** | `97.8%` (`44/45`) | **`100.0%` (`45/45`, `-50%` tok)** | **`100.0%` (`45/45`)** | `97.0%` (`485/500`) | `10.7 s` → **`5.5 s` (`1.9× faster`)** |
-| **LiveCodeBench v6 (`n=175`, `3k` cap)** | `53.1%` (`93/175`) | **`53.6%` (`90/168`)** | *`16k` running* | *queued* | — |
-| **MBPP+ Direct (`n=378`, thinking off)** | **`77.5%` (`293/378`, `9` caps)** | `75.1%` (`284/378`, **`0` caps**, `-51%` tok) | — | *queued* | `2.71 s` → **`1.35 s` (`2.0× faster`)** |
-| **HumanEval+ Direct (`n=164`, thinking off)** | **`93.9%` (`154/164`, `3` caps)** | `86.6%` (`142/164`, **`1` cap**, `-20%` tok) | — | *queued* | `6.83 s` → **`5.55 s` (`19% faster`)** |
-| **AIME 2024 & 2025 (`16k` uncapped)** | *running* | *queued* | *queued* | *queued* | — |
-| **GPQA Diamond (`n=198`, `16k` uncapped)** | *running* | *queued* | — | *queued* | — |
-| **LiveCodeBench v6 (`n=175`, `16k` uncapped)** | *running* | *queued* | — | *queued* | — |
-
-## Quick Usage with `mlx-serve`
+## Quickstart 1: Apple Silicon (`mlx-serve` Plugin)
 
 ```bash
-git clone https://github.com/jasontitus/loopedqwen
-cd loopedqwen
+# 1. Install the standalone LoopedQwen38 dylib plugin into stock mlx-serve (v26.11.4+)
+mlx-serve plugin install liblooped_qwen38.dylib --yes
+# (Ensure external plugins are enabled in ~/.mlx-serve/plugins.json: {"enabled": true})
 
-# Export zero-copy pack over your local Qwen3.8-27B-8bit directory
-python scripts/export_mlx_serve_pack.py \
+# 2. Export a zero-copy symlinked pack over your local Qwen3.8-27B-8bit directory
+python export_mlx_serve_pack.py \
   --base-model /path/to/Qwen3.8-27B-8bit \
-  --checkpoint ckpt_600.safetensors \
+  --checkpoint ckpt_final.safetensors \
   --mtp model-mtp.safetensors \
-  --out ./mlx_serve_pack
+  --num-passes 2 \
+  --out ./looped_qwen38_pack
 
-# Serve at T=2 with native continuous batching + BF16 MTP
-mlx-serve --model "$PWD/mlx_serve_pack" \
-  --host 127.0.0.1 --port 11234 --max-concurrent 24 --timeout 14400 \
-  --config-overrides '{"looped_qwen":{"num_passes":2}}'
+# 3. Serve at T=2 (or override num_passes to 1, 2, or 3 at launch)
+mlx-serve --model "$PWD/looped_qwen38_pack" \
+  --host 127.0.0.1 --port 11234 --max-concurrent 24 --timeout 28800
 ```
 
-Full code, training scripts, Zig `mlx-serve` plugin patch, and raw per-item evaluation JSONLs: https://github.com/jasontitus/loopedqwen
+## Quickstart 2: NVIDIA CUDA GPUs (`vLLM` Plugin)
+
+No fork of `vLLM` required — `vllm-looped-qwen38` registers automatically via `vllm.general_plugins`:
+
+```bash
+pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
+
+# Defaults to T=3 + LoopCD-Hidden (omega=0.15, ref="prev")
+VLLM_LOOPED_CKPT=/path/to/v3.1/ckpt_200.safetensors \
+vllm serve Qwen/Qwen3.8-27B \
+  --hf-overrides '{"architectures": ["LoopedQwen3_5ForCausalLM"]}' \
+  --dtype bfloat16 \
+  --max-model-len 81920 \
+  --port 8000
+```
+
+![Architecture & Ecosystem](assets/charts/04_architecture_and_training_card.png)
+
+Full training code (including our checkpointed log-space WY GatedDeltaNet chunk scan), plugins, and raw per-item evaluation JSONLs: **https://github.com/jasontitus/loopedqwen**
