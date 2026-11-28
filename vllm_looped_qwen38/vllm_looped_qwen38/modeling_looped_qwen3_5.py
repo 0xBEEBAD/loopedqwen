@@ -315,6 +315,7 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         self.loop_pass_layers = nn.ModuleList()
         self.workspace_entries = nn.ModuleList()
         self.cross_pass_mixers = nn.ModuleList()
+        self.register_buffer("cd_omega_buf", torch.zeros(1, dtype=torch.float32), persistent=False)
 
         if T > 1:
             # Build virtual extra-pass layers one-by-one and immediately share
@@ -429,22 +430,40 @@ class LoopedQwen3_5Model(Qwen3_5Model):
             )
             total_loras += n_l
 
+        if self.cd_omega_buf.is_meta:
+            self.cd_omega_buf = torch.zeros(1, dtype=torch.float32, device=dev)
+        elif self.cd_omega_buf.device != dev:
+            self.cd_omega_buf = self.cd_omega_buf.to(device=dev, dtype=torch.float32)
+        if ckpt_override is None:
+            self.cd_omega_buf.fill_(float(self.loop_cfg.loop_cd_omega))
+
         self._loop_adapters_loaded = True
         logger.info(
             "Loaded LoopedQwen3.8 adapters from %s (T=%d, %d pre-folded LoRA hooks, cd_omega=%.3f, cd_ref=%s, cd_rms=%s)",
             ckpt_path,
             T,
             total_loras,
-            self.loop_cfg.loop_cd_omega,
+            float(self.cd_omega_buf.item()),
             self.loop_cfg.loop_cd_ref,
             self.loop_cfg.loop_cd_rms_match,
         )
-        if self.loop_cfg.loop_cd_omega != 0.0:
+        if float(self.cd_omega_buf.item()) != 0.0:
             print(
-                f"[LoopCD] Active at L{ce}: T={T}, omega={self.loop_cfg.loop_cd_omega}, "
+                f"[LoopCD] Active at L{ce}: T={T}, omega={float(self.cd_omega_buf.item())}, "
                 f"ref={self.loop_cfg.loop_cd_ref}, rms_match={self.loop_cfg.loop_cd_rms_match}",
                 flush=True,
             )
+
+    @torch.no_grad()
+    def set_loop_cd_omega(self, omega: float) -> float:
+        """Hot-swap LoopCD-Hidden `omega` in-place (`0.001s`, CUDA-Graph safe)."""
+        self.loop_cfg.loop_cd_omega = float(omega)
+        self.cd_omega_buf.fill_(float(omega))
+        print(
+            f"[LoopCD] Updated omega={float(omega):.3f} (T={self.loop_cfg.num_passes}, ref={self.loop_cfg.loop_cd_ref})",
+            flush=True,
+        )
+        return float(omega)
 
     def forward(
         self,
@@ -503,15 +522,15 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                 x = h_out + res_out
             m_prev = x
 
-        # 3b. Optional LoopCD-Hidden (arXiv:2610.02185) before Coda L40..63 (0 extra FLOPs/KV)
-        if self.loop_cfg.loop_cd_omega != 0.0:
-            m_ref = m0 if self.loop_cfg.loop_cd_ref == "first" else m_penult
-            mf = m_prev.float()
-            rf = m_ref.float()
-            h_cd = mf + float(self.loop_cfg.loop_cd_omega) * (mf - rf)
-            if self.loop_cfg.loop_cd_rms_match:
-                h_cd = rms_match(h_cd, mf, eps=1e-6)
-            m_prev = h_cd.to(m_prev.dtype)
+        # 3b. Optional LoopCD-Hidden (arXiv:2610.02185) before Coda L40..63 (0 extra FLOPs/KV, live hot-swappable)
+        m_ref = m0 if self.loop_cfg.loop_cd_ref == "first" else m_penult
+        omega = self.cd_omega_buf
+        mf = m_prev.float()
+        rf = m_ref.float()
+        h_cd = mf + omega * (mf - rf)
+        if self.loop_cfg.loop_cd_rms_match:
+            h_cd = rms_match(h_cd, mf, eps=1e-6)
+        m_prev = torch.where(omega != 0.0, h_cd.to(m_prev.dtype), m_prev)
 
         # 4. Coda: layers core_end .. num_hidden_layers - 1 (with coda LoRAs on first 12 layers)
         hidden_states = m_prev
@@ -590,6 +609,10 @@ class LoopedQwen3_5ForCausalLM(Qwen3_5ForCausalLMBase):
         """Hot-swap LoopedQwen3.8 adapter weights in-place (~0.2s, CUDA-Graph safe)."""
         self.model.load_loop_adapters(ckpt_override=ckpt_path)
         return ckpt_path
+
+    def set_loop_cd_omega(self, omega: float) -> float:
+        """Hot-swap LoopCD-Hidden `omega` in-place (~0.001s, CUDA-Graph safe)."""
+        return self.model.set_loop_cd_omega(omega)
 
 
 class LoopedQwen3_5ForConditionalGeneration(Qwen3_5ForConditionalGeneration):

@@ -693,7 +693,7 @@ def aggregate_uncapped_scoreboard(out_dir: Path, out_name: str = "scoreboard_unc
     for sname, data in board.items():
         rep_s: Dict[str, Any] = {"depths": data["depths"]}
         for cap_key, field in (("24k", "passed_24k"), ("64k", "passed_64k"), ("80k", "passed")):
-            for base_k in ("1", "2", "3", "T1", "T2", "T3"):
+            for base_k in ("1", "2", "3", "T1", "T2", "T3", "v3_T2", "v3_T3", "v31_T2", "v31_T3", "v31_T4"):
                 if base_k not in data["items"]:
                     continue
                 ib = data["items"][base_k]

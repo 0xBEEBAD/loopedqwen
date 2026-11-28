@@ -44,7 +44,7 @@ def main() -> None:
     ap.add_argument("--hf-repo", default="sliderforthewin/loopedqwen-v3-staging")
     ap.add_argument("--ckpt-hf-prefix", default="v3_runs/stage1a_2k")
     ap.add_argument("--ckpt-name", default="ckpt_600")
-    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep", "loopcd-sweep"], default="stage1a-completion")
+    ap.add_argument("--mode", choices=["stage1a-completion", "full-external", "gate0-deep", "loopcd-sweep", "v31-verify"], default="stage1a-completion")
     ap.add_argument("--passes", default="2,3,1")
     ap.add_argument("--cd-specs", default="", help="Optional LoopCD specs 'TAG:T:OMEGA:REF:RMS'")
     ap.add_argument("--cap-tokens", type=int, default=81920)
@@ -150,18 +150,20 @@ uv pip install --python /opt/vllm/bin/python "vllm==0.34.0" hf_transfer pyarrow 
 REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/jasontitus/loopedqwen.git"
 rm -rf /workspace/loopedqwen
 git clone --branch feat/v3-bugopt --single-branch "$REPO_URL" /workspace/loopedqwen
-uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
+uv pip install --python /opt/vllm/bin/python --no-deps -e /workspace/loopedqwen/vllm_looped_qwen38
 
 mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs/v3_bugopt/eval_ckpt /workspace/loopedqwen/runs/v3_bugopt/vllm_eval_stage1a_600
 """
         if ssh_run(host, port, prep_cmd, timeout_s=600) != 0:
             raise RuntimeError(f"[{args.label}] Failed uv vllm setup on {pod_id}")
 
-        # Upload updated scripts + plugin + benchmark data so we never wait on git push alone
+        # Upload updated scripts + plugin + benchmark data so editable install picks up local edits immediately
         files_to_scp = [
             "vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen3_5.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/worker_ext.py",
             "scripts/eval_public_coding.py",
             "scripts/vllm_eval_uncapped.py",
+            "scripts/vllm_verify_v31.py",
             "data/aime.parquet",
             "data/public_benchmarks/test-00000-of-00001-5973903632b82d40.parquet",
             "data/public_benchmarks/mbpp_plus.jsonl",
@@ -172,13 +174,6 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
         for rel in files_to_scp:
             if scp_to(host, port, rel, f"/workspace/loopedqwen/{rel}") != 0:
                 raise RuntimeError(f"[{args.label}] Failed scp of {rel}")
-        if ssh_run(
-            host,
-            port,
-            "export UV_CACHE_DIR=/tmp/.uv_cache && $HOME/.local/bin/uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38 || /usr/local/bin/uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38",
-            timeout_s=60,
-        ) != 0:
-            raise RuntimeError(f"[{args.label}] Failed reinstalling updated vllm_looped_qwen38")
 
         prev_remote = "/workspace/loopedqwen/runs/v3_bugopt/prev_eval"
         prev_p = Path(args.prev_dir)
@@ -195,6 +190,46 @@ mkdir -p /workspace/loopedqwen/data/public_benchmarks /workspace/loopedqwen/runs
         max_secs = args.max_mins * 60
         clamp_arg = f"--clamp-pass-idx {args.clamp_pass_idx}" if args.clamp_pass_idx else ""
         cd_arg = f"--cd-specs {args.cd_specs}" if args.cd_specs else ""
+        if args.mode == "v31-verify":
+            dl_and_run_block = f"""echo "[{args.label}] Downloading Qwen/Qwen3.8-27B + v3.1 checkpoints (200/300/400) via hf_transfer..."
+mkdir -p runs/v31_recovery
+/opt/vllm/bin/python -c "
+from huggingface_hub import snapshot_download, hf_hub_download
+snapshot_download('Qwen/Qwen3.8-27B')
+for s in (200, 300, 400):
+    for ext in ('.safetensors', '.json'):
+        hf_hub_download(repo_id='{args.hf_repo}', filename=f'v31_recovery/ckpt_{{s}}{{ext}}', local_dir='runs/v3_bugopt/eval_ckpt')
+"
+mv runs/v3_bugopt/eval_ckpt/v31_recovery/* runs/v31_recovery/
+
+/opt/vllm/bin/python -u scripts/vllm_verify_v31.py \\
+  --model Qwen/Qwen3.8-27B \\
+  --ckpt-dir runs/v31_recovery \\
+  --out-dir {args.local_out} \\
+  --hf-repo {args.hf_repo} \\
+  --hf-out-prefix {args.hf_out_prefix}"""
+        else:
+            dl_and_run_block = f"""echo "[{args.label}] Downloading Qwen/Qwen3.8-27B + {args.ckpt_name} via hf_transfer..."
+/opt/vllm/bin/python -c "
+from huggingface_hub import snapshot_download, hf_hub_download
+snapshot_download('Qwen/Qwen3.8-27B')
+for ext in ('.safetensors', '.json'):
+    hf_hub_download(repo_id='{args.hf_repo}', filename='{args.ckpt_hf_prefix}/{args.ckpt_name}' + ext, local_dir='runs/v3_bugopt/eval_ckpt')
+"
+mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
+
+/opt/vllm/bin/python -u scripts/vllm_eval_uncapped.py \\
+  --model Qwen/Qwen3.8-27B \\
+  --ckpt runs/v3_bugopt/eval_ckpt/{args.ckpt_name}.safetensors \\
+  --mode {args.mode} \\
+  --passes {args.passes} {cd_arg} \\
+  --cap-tokens {args.cap_tokens} \\
+  --aime-trials {args.aime_trials} \\
+  --out-dir {args.local_out} \\
+  --prev-dir {prev_remote} {clamp_arg} \\
+  --hf-repo {args.hf_repo} \\
+  --hf-out-prefix {args.hf_out_prefix}"""
+
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
@@ -245,26 +280,7 @@ trap 'exit 143' TERM INT
 trap self_terminate EXIT
 
 cd /workspace/loopedqwen
-echo "[{args.label}] Downloading Qwen/Qwen3.8-27B + {args.ckpt_name} via hf_transfer..."
-/opt/vllm/bin/python -c "
-from huggingface_hub import snapshot_download, hf_hub_download
-snapshot_download('Qwen/Qwen3.8-27B')
-for ext in ('.safetensors', '.json'):
-    hf_hub_download(repo_id='{args.hf_repo}', filename='{args.ckpt_hf_prefix}/{args.ckpt_name}' + ext, local_dir='runs/v3_bugopt/eval_ckpt')
-"
-mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
-
-/opt/vllm/bin/python -u scripts/vllm_eval_uncapped.py \\
-  --model Qwen/Qwen3.8-27B \\
-  --ckpt runs/v3_bugopt/eval_ckpt/{args.ckpt_name}.safetensors \\
-  --mode {args.mode} \\
-  --passes {args.passes} {cd_arg} \\
-  --cap-tokens {args.cap_tokens} \\
-  --aime-trials {args.aime_trials} \\
-  --out-dir {args.local_out} \\
-  --prev-dir {prev_remote} {clamp_arg} \\
-  --hf-repo {args.hf_repo} \\
-  --hf-out-prefix {args.hf_out_prefix}
+{dl_and_run_block}
 """
         wrapper = (
             f"cat <<'EOF_UNCAPPED' > /workspace/run_vllm_uncapped.sh\n{remote_script}\nEOF_UNCAPPED\n"
@@ -289,7 +305,7 @@ mv runs/v3_bugopt/eval_ckpt/{args.ckpt_hf_prefix}/* runs/v3_bugopt/eval_ckpt/
                     host,
                     port,
                     "if [ -f /workspace/vllm_uncapped.rc ]; then echo DONE:$(cat /workspace/vllm_uncapped.rc); fi; "
-                    "grep -E '(>>>|<<<|\\[RESULT|\\[queue|\\[smoke|\\[stream|\\[LoopCD)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
+                    "grep -E '(>>>|<<<|\\[RESULT|\\[TOURNAMENT|\\[queue|\\[smoke|\\[stream|\\[LoopCD)' /workspace/vllm_uncapped.log 2>/dev/null | tail -n 4 || tail -n 4 /workspace/vllm_uncapped.log 2>/dev/null || true",
                 )
             except Exception as exc:
                 print(f"[poll {(time.time()-t0)/60:.1f}m] [{args.label}] SSH transient ({exc})", flush=True)

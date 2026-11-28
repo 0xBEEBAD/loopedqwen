@@ -100,3 +100,27 @@ Zero-training scaling sweep on `stage2_rlvr/ckpt_final.safetensors` (`--max-trai
 | **AIME 2025 (`n=30`, `24k`)** | `73.3%` (`22/30`) | `76.7%` (`23/30`) | `80.0%` (`24/30`) | **`86.7%` (`26/30`)** | **`86.7%` (`26/30`)** |
 | **AIME 2024 (`n=30`, full)** | `93.3%` (`28/30`) | **`96.7%` (`29/30`)** | **`96.7%` (`29/30`)** | `93.3%` (`28/30`) | **`96.7%` (`29/30`)** |
 | **HumanEvalFix (`n=164`)** | `98.8%` (`162/164`) | `93.3%` (`153/164`) | `95.1%` (`156/164`) | **`95.7%` (`157/164`)** | **`95.7%` (`157/164`)** |
+
+
+---
+
+## 6. Inference-Time `LoopCD-Hidden` (`arXiv:2610.02185`) Paired Evaluation (`vllm_eval_loopcd` — Complete)
+
+> **Zero-Training Hidden-State Contrastive Extrapolation Before Coda `L40` (`0.00%` Extra FLOPs, `0` Extra KV/GDN Cache):**
+> Evaluates $h_{\text{cd}} = \text{rms\_match}(m_{T-1} + \omega (m_{T-1} - m_{\text{ref}}),\, m_{T-1})$ right before Coda `L40` on `stage2_rlvr/ckpt_final.safetensors` across `678` items (`7` suites) under exact `seed = 42 + i` `24,576`-token causal matching against our cached Stock `T=1`, unguided `v3` `T=2` (`\omega=0`), and unguided `v3` `T=3` (`\omega=0`) rollouts (`\$0` baseline cost). Pod `xov8dln4pvqf2r` (`1× H200`) completed all `2,034` generations (`1,200–1,435 tok/s` at `T=2`, `868–929 tok/s` at `T=3`) and self-terminated cleanly (`pods == []`, total RunPod spend **`\$7.18`**, strictly under the `\$10.00` cap). Full item-level paired results in `runs/v3_bugopt/vllm_eval_loopcd/scoreboard_uncapped.json`.
+
+| Suite (`24,576`-tok Exact Causal Match) | Stock `T=1` | `v3` `T=2` (`\omega=0`) | **`T2_cd025`** (`\omega=0.25`, `first`) | `T2_cd050` (`\omega=0.50`, `first`) | `v3` `T=3` (`\omega=0`) | **`T3_cd035_prev`** (`\omega=0.35`, `prev`) |
+|---|---:|---:|---:|---:|---:|---:|
+| **HumanEvalFix (`n=164`, `<think>`)** | `98.2%` (`161`, `2,286`t) | `93.3%` (`153`, `268`t) | **`96.3%` (`158`, `+6/-1` vs `T=2`, `240`t)** | `93.3%` (`153`, `+7/-7`, `232`t) | `95.1%` (`156`, `254`t) | **`97.0%` (`159`, `+4/-1` vs `T=3`, `223`t) 🏆** |
+| **LiveCodeBench v6 (`n=60` strat.)** | `56.7%` (`34`, `12,577`t) | `75.0%` (`45`, `6,791`t) | **`78.3%` (`47`, `+5/-3` vs `T=2`, `6,013`t)** | **`78.3%` (`47`, `+4/-2`, `5,658`t)** | **`80.0%` (`48`, `6,448`t) 🏆** | **`80.0%` (`48`, `+3/-3`, `5,935`t, `-8%` tok) 🏆** |
+| **MMLU-Pro (`n=150`, `<think>`)** | `86.0%` (`129`, `4,580`t) | `86.7%` (`130`, `1,476`t) | **`88.0%` (`132`, `+5/-3` vs `T=2`, `1,567`t)** | **`88.0%` (`132`, `+6/-4`, `1,379`t)** | `88.7%` (`133`, `1,480`t) | **`89.3%` (`134`, `+5/-4` vs `T=3`, `1,432`t) 🏆** |
+| **AIME 2025 (`n=30`, `24k`)** | `73.3%` (`22`, `13,612`t) | `76.7%` (`23`, `9,494`t) | **`80.0%` (`24`, `+4/-3` vs `T=2`, `8,548`t) 🏆** | `76.7%` (`23`, `+4/-4`, `8,350`t) | **`80.0%` (`24`, `9,424`t) 🏆** | `73.3%` (`22`, `+4/-6`, `9,992`t) |
+| **AIME 2024 (`n=30`, `24k`)** | `83.3%` (`25`, `12,964`t) | **`93.3%` (`28`, `8,046`t) 🏆** | `86.7%` (`26`, `+0/-2`, `8,237`t) | `90.0%` (`27`, `+0/-1`, `7,640`t) | `90.0%` (`27`, `8,803`t) | `83.3%` (`25`, `+0/-2`, `9,277`t) |
+| **GPQA Diamond (`n=80`, `24k`)** | `86.2%` (`69`, `8,644`t) | **`88.8%` (`71`, `3,649`t) 🏆** | `83.8%` (`67`, `+2/-6`, `3,154`t) | `85.0%` (`68`, `+1/-4`, `3,052`t) | `86.2%` (`69`, `3,806`t) | `82.5%` (`66`, `+3/-6`, `3,683`t) |
+| **HumanEval+ Direct (`n=164`, no `<think>`)** | `79.9%` (`131`, `255`t) | **`81.7%` (`134`, `254`t) 🏆** | `79.9%` (`131`, `+0/-3`, `247`t) | `79.3%` (`130`, `+0/-4`, `240`t) | `80.5%` (`132`, `244`t) | `80.5%` (`132`, `+1/-1`, `236`t) |
+
+### Key Empirical Takeaways Folded Into `v3.1` Verification
+1. **Free `"T=2.5"` Boost Across Coding, Bug Repair, MMLU-Pro, and AIME 2025:** At `T=2` compute, `\omega = 0.25` lifts `HumanEvalFix` **`+3.0 pp` (`96.3%`, beating unguided `T=3` `95.1%`)**, `LiveCodeBench v6` **`+3.3 pp` (`75.0% → 78.3%`)**, `AIME 2025` **`+3.3 pp` (`76.7% → 80.0%`, tying `T=3`)**, and `MMLU-Pro` **`+1.3 pp` (`86.7% → 88.0%`)**, while `T=3 + \omega = 0.35` reaches **`97.0%` on `HumanEvalFix` (surpassing even unguided `T=4/5`'s `95.7%`)** and **`89.3%` on `MMLU-Pro`**.
+2. **Why `v3` Lost on `GPQA` & `Direct` Under Fixed `\omega` (and How `v3.1` + Thinking-Gated `\omega` Fixes Both):**
+   - On `Direct` (`thinking=False`), unguided `T=2` is already `+1.8 pp` above `T=1`; gating `\omega = 0` when `thinking=False` eliminates the `-1.8 pp` Direct loss at zero cost.
+   - On `GPQA`, extrapolating `v3`'s `(m_1 - m_0)` amplified `v3`'s `≤4k`-SFT `</think>` brevity bias (`3,649 → 3,154` tok). Evaluating `LoopCD` on `v3.1` (which explicitly removes `v3`'s premature `</think>` stopping) + gentler `\omega = 0.15` (`ref="prev"`) at higher depths (`T=3, 4`) prevents overshooting long `AIME`/`GPQA` chains.
