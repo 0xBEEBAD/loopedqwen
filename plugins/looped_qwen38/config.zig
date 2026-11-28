@@ -16,7 +16,7 @@ pub const model_types = [_][]const u8{ "looped_qwen38" };
 pub fn claims(model_type: abi.Str, config_json: abi.Str, dir: *const abi.PackDir) callconv(.c) common.Claim {
     const mt = model_type.slice();
     if (std.mem.eql(u8, mt, "looped_qwen38")) return .by_type;
-    if (std.mem.eql(u8, mt, "qwen3_5") or std.mem.eql(u8, mt, "qwen3_5_text")) {
+    if (std.mem.eql(u8, mt, "qwen3_5") or std.mem.eql(u8, mt, "qwen3_5_text") or std.mem.eql(u8, mt, "prism_hadamard_qwen35")) {
         if (dir.has("loop_adapter.safetensors") or std.mem.indexOf(u8, config_json.slice(), "\"looped_qwen\"") != null) {
             return .by_marker;
         }
@@ -58,6 +58,7 @@ pub const Config = struct {
     linear_conv_kernel_dim: u32,
     quant: abi.Quant = .{},
     loop: LoopConfig = .{},
+    hadamard_block: u32 = 0,
     has_mtp: bool = false,
     inv_freq: []f64 = &.{},
 
@@ -271,6 +272,29 @@ fn checkpointBytes(c: *const Config) u64 {
     return linear_slots * (state + (c.linear_conv_kernel_dim - 1) * conv_dim * 2);
 }
 
+fn parseHadamardBlock(root: std.json.ObjectMap) ?u32 {
+    if (field(root, "looped_qwen")) |lv| if (lv == .object) {
+        if (field(lv.object, "hadamard_block")) |hb| {
+            const b = int(hb) orelse return null;
+            if (b != 0 and (b < 16 or !std.math.isPowerOfTwo(b))) return null;
+            return b;
+        }
+    };
+    if (field(root, "modules")) |mv| {
+        if (mv != .array) return null;
+        for (mv.array.items) |item| {
+            if (item != .object) continue;
+            if (int(field(item.object, "block"))) |b| {
+                if (b > 0) {
+                    if (b < 16 or !std.math.isPowerOfTwo(b)) return null;
+                    return b;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 pub fn parse(dir: *const abi.PackDir, config_json: abi.Str, settings_json: abi.Str, span: ?*const abi.LayerSpan, stub: bool, out: *abi.Parsed) callconv(.c) abi.Verdict {
     _ = settings_json;
     if (span != null) return unsupported("no layer span");
@@ -285,8 +309,9 @@ pub fn parse(dir: *const abi.PackDir, config_json: abi.Str, settings_json: abi.S
     const mt = mt_val.string;
     const is_own_type = std.mem.eql(u8, mt, "looped_qwen38");
     const is_qwen35 = std.mem.eql(u8, mt, "qwen3_5") or std.mem.eql(u8, mt, "qwen3_5_text");
-    if (!is_own_type and !is_qwen35) return unsupported("unsupported model_type");
-    if (is_qwen35 and !dir.has("loop_adapter.safetensors") and field(root, "looped_qwen") == null) {
+    const is_prism = std.mem.eql(u8, mt, "prism_hadamard_qwen35");
+    if (!is_own_type and !is_qwen35 and !is_prism) return unsupported("unsupported model_type");
+    if (!is_own_type and !dir.has("loop_adapter.safetensors") and field(root, "looped_qwen") == null) {
         return unsupported("not a looped_qwen pack");
     }
 
@@ -332,6 +357,7 @@ pub fn parse(dir: *const abi.PackDir, config_json: abi.Str, settings_json: abi.S
     if (boolean(field(cfg, "tie_word_embeddings"))) |t| c.tie_word_embeddings = t;
     c.quant = quantizationOf(root) orelse return unsupported("quantization");
     c.loop = parseLoop(root, cfg, c.num_hidden_layers) orelse return failed("invalid looped_qwen block");
+    c.hadamard_block = parseHadamardBlock(root) orelse return failed("invalid hadamard block");
     if (c.cacheLayers() > 128) return failed("expanded cache layers exceed 128");
     c.has_mtp = dir.has("model-mtp.safetensors") or dir.has("mtp/weights.safetensors");
 
@@ -502,4 +528,44 @@ test "looped_qwen38 parse: expands 64-layer Qwen3.8 T=2 pack to 80 hybrid cache 
     try testing.expect(lay[0].kind == .linear and lay[3].kind == .full);
     try testing.expect(lay[24].kind == .linear and lay[27].kind == .full);
     try testing.expect(lay[40].kind == .linear and lay[43].kind == .full);
+}
+
+test "looped_qwen38 prism_hadamard_qwen35: ignores unlooped Bonsai pack and parses looped Bonsai pack with hadamard_block=1024" {
+    const base_json =
+        \\{"model_type":"prism_hadamard_qwen35","quantization":{"group_size":128,"bits":2,"mode":"affine"},
+        \\ "modules":[{"path":"lm_head","block":1024,"embedding":false,"dtype":"float16"}],
+        \\ "text_config":{"model_type":"qwen3_5_text","hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":64,
+        \\ "num_attention_heads":24,"num_key_value_heads":4,"head_dim":256,"vocab_size":248320,"rms_norm_eps":1e-6,
+        \\ "full_attention_interval":4,"linear_num_key_heads":16,"linear_num_value_heads":48,"linear_key_head_dim":128,
+        \\ "linear_value_head_dim":128,"linear_conv_kernel_dim":4,"max_position_embeddings":262144,
+        \\ "rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.25}}}
+    ;
+    const plain_files = [_]fixture.File{.{ .name = "config.json", .bytes = base_json }};
+    const plain_mem: fixture.MemDir = .{ .files = &plain_files };
+    const plain_dir = plain_mem.packDir();
+    try testing.expectEqual(common.Claim.no, claims(abi.Str.of("prism_hadamard_qwen35"), abi.Str.of(base_json), &plain_dir));
+
+    const looped_json =
+        \\{"model_type":"prism_hadamard_qwen35","quantization":{"group_size":128,"bits":2,"mode":"affine"},
+        \\ "modules":[{"path":"lm_head","block":1024,"embedding":false,"dtype":"float16"}],
+        \\ "text_config":{"model_type":"qwen3_5_text","hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":64,
+        \\ "num_attention_heads":24,"num_key_value_heads":4,"head_dim":256,"vocab_size":248320,"rms_norm_eps":1e-6,
+        \\ "full_attention_interval":4,"linear_num_key_heads":16,"linear_num_value_heads":48,"linear_key_head_dim":128,
+        \\ "linear_value_head_dim":128,"linear_conv_kernel_dim":4,"max_position_embeddings":262144,
+        \\ "rope_parameters":{"rope_theta":10000000,"partial_rotary_factor":0.25}},
+        \\ "looped_qwen":{"core_start":24,"core_end":40,"num_passes":3,"lora_alpha":32.0,"coda_lora_layers":12,"mtp_pre_norm":true}}
+    ;
+    const looped_files = [_]fixture.File{
+        .{ .name = "config.json", .bytes = looped_json },
+        .{ .name = "loop_adapter.safetensors", .bytes = "" },
+        .{ .name = "model-mtp.safetensors", .bytes = "" },
+    };
+    const looped_mem: fixture.MemDir = .{ .files = &looped_files };
+    const looped_dir = looped_mem.packDir();
+    try testing.expectEqual(common.Claim.by_marker, claims(abi.Str.of("prism_hadamard_qwen35"), abi.Str.of(looped_json), &looped_dir));
+    var p: abi.Parsed = .{};
+    try testing.expect(parse(&looped_dir, abi.Str.of(looped_json), .{}, null, true, &p).isOk());
+    defer freeParsed(&p);
+    try testing.expectEqual(@as(u32, 1024), of(&p).hadamard_block);
+    try testing.expectEqual(@as(u32, 96), p.shell.num_hidden_layers);
 }

@@ -38,6 +38,9 @@ pub const Head = struct {
     s: mlx.mlx_stream,
     c: *const config.Config,
     embed: *const Linear,
+    embed_signs_f32: Array = .{},
+    head_signs_f32: Array = .{},
+    hadamard_block: c_int = 0,
     fc: QProj,
     pre_fc_norm_emb: Array,
     pre_fc_norm_hidden: Array,
@@ -195,7 +198,15 @@ fn loadProj(map: mlx.mlx_map_string_to_array, base: []const u8, in_dim: u32, s: 
     return .{ .w = copy };
 }
 
-pub fn load(c: *const config.Config, embed: *const Linear, dir: *const abi.PackDir, model_dir: []const u8, s: mlx.mlx_stream) !Head {
+pub fn load(
+    c: *const config.Config,
+    embed: *const Linear,
+    embed_signs_f32: Array,
+    head_signs_f32: Array,
+    dir: *const abi.PackDir,
+    model_dir: []const u8,
+    s: mlx.mlx_stream,
+) !Head {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var arr_map = mlx.mlx_map_string_to_array_new();
     defer _ = mlx.mlx_map_string_to_array_free(arr_map);
@@ -270,6 +281,9 @@ pub fn load(c: *const config.Config, embed: *const Linear, dir: *const abi.PackD
         .s = s,
         .c = c,
         .embed = embed,
+        .embed_signs_f32 = embed_signs_f32,
+        .head_signs_f32 = head_signs_f32,
+        .hadamard_block = @intCast(c.hadamard_block),
         .fc = fc,
         .pre_fc_norm_emb = pre_emb,
         .pre_fc_norm_hidden = pre_hid,
@@ -308,6 +322,59 @@ fn linear(s: mlx.mlx_stream, x: Array, lin: *const QProj) !Array {
     return out;
 }
 
+pub fn fwht(x: Array, signs_f32: Array, block: c_int, inverse: bool, out_dt: mlx.mlx_dtype, s: mlx.mlx_stream) !Array {
+    const sh = mlx.getShape(x);
+    if (sh.len < 2 or block <= 0 or signs_f32.ctx == null) return cast(x, out_dt, s);
+    var orig_shape: [8]c_int = undefined;
+    const ndim = sh.len;
+    if (ndim > orig_shape.len) return error.InvalidHadamardRank;
+    var lead: c_int = 1;
+    for (sh[0 .. ndim - 1], 0..) |dim, idx| {
+        orig_shape[idx] = dim;
+        lead *= dim;
+    }
+    const width: c_int = sh[ndim - 1];
+    orig_shape[ndim - 1] = width;
+    if (@rem(width, block) != 0) return error.InvalidHadamardWidth;
+    if (lead == 0) return cast(x, out_dt, s);
+
+    const n_blocks: c_int = lead * @divExact(width, block);
+    var xf = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(xf);
+    try mlx.check(mlx.mlx_astype(&xf, x, .float32, s));
+
+    var pre = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(pre);
+    if (!inverse) {
+        try mlx.check(mlx.mlx_multiply(&pre, xf, signs_f32, s));
+    } else {
+        try mlx.check(mlx.mlx_array_set(&pre, xf));
+    }
+
+    var flat2d = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(flat2d);
+    try mlx.check(mlx.mlx_reshape(&flat2d, pre, &[_]c_int{ n_blocks, block }, 2, s));
+
+    const inv_sqrt: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(block)));
+    var rot2d = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(rot2d);
+    try mlx.check(mlx.mlx_hadamard_transform(&rot2d, flat2d, mlx.mlx_optional_float.some(inv_sqrt), s));
+
+    var rot = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(rot);
+    try mlx.check(mlx.mlx_reshape(&rot, rot2d, &orig_shape, ndim, s));
+
+    var post = mlx.mlx_array_new();
+    defer _ = mlx.mlx_array_free(post);
+    if (inverse) {
+        try mlx.check(mlx.mlx_multiply(&post, rot, signs_f32, s));
+    } else {
+        try mlx.check(mlx.mlx_array_set(&post, rot));
+    }
+
+    return cast(post, out_dt, s);
+}
+
 fn embedRows(h: *const Head, ids: Array, n: c_int) !Array {
     const s = h.s;
     const e = h.embed;
@@ -326,7 +393,15 @@ fn embedRows(h: *const Head, ids: Array, n: c_int) !Array {
         var tb = mlx.mlx_array_new();
         defer _ = mlx.mlx_array_free(tb);
         if (e.b.ctx != null) try mlx.check(mlx.mlx_take_axis(&tb, e.b, ids, 0, s));
-        try mlx.check(mlx.mlx_dequantize(&rows, tw, ts, tb, mlx.mlx_optional_int.some(@intCast(e.group_size)), mlx.mlx_optional_int.some(@intCast(e.bits)), e.mode.cstr(), .{}, .{ .value = .bfloat16, .has_value = true }, s));
+        if (h.hadamard_block > 0 and h.embed_signs_f32.ctx != null) {
+            var dq = mlx.mlx_array_new();
+            defer _ = mlx.mlx_array_free(dq);
+            try mlx.check(mlx.mlx_dequantize(&dq, tw, ts, tb, mlx.mlx_optional_int.some(@intCast(e.group_size)), mlx.mlx_optional_int.some(@intCast(e.bits)), e.mode.cstr(), .{}, .{}, s));
+            _ = mlx.mlx_array_free(rows);
+            rows = try fwht(dq, h.embed_signs_f32, h.hadamard_block, true, .bfloat16, s);
+        } else {
+            try mlx.check(mlx.mlx_dequantize(&rows, tw, ts, tb, mlx.mlx_optional_int.some(@intCast(e.group_size)), mlx.mlx_optional_int.some(@intCast(e.bits)), e.mode.cstr(), .{}, .{ .value = .bfloat16, .has_value = true }, s));
+        }
     }
     var out = mlx.mlx_array_new();
     try mlx.check(mlx.mlx_reshape(&out, rows, &shape, 3, s));

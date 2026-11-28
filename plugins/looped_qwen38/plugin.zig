@@ -26,7 +26,7 @@ const compiled = kit.bases.blocks.compiled;
 pub const config = @import("config.zig");
 const mtp = @import("mtp.zig");
 
-pub const version = "0.3.2";
+pub const version = "0.3.3";
 
 pub const plugin = kit.sdk.Plugin{
     .name = "looped_qwen38",
@@ -123,8 +123,10 @@ pub fn bill(_: *const abi.Parsed, _: *const abi.Shape, out: *abi.Bill) callconv(
 
 const LoraPayload = struct {
     base: Linear,
-    a_t: Array, // [in, rank]
-    b_t: Array, // [rank, out]
+    signs_f32: Array = .{},
+    hadamard_block: c_int = 0,
+    a_t: Array = .{}, // [in, rank]
+    b_t: Array = .{}, // [rank, out]
 };
 
 const LoraTable = struct {
@@ -163,11 +165,46 @@ const LoraTable = struct {
     }
 
     fn runLoraMatmul(p: *const LoraPayload, x: Array, s: mlx.mlx_stream) !Array {
-        const base_y = try qmatmulBits(x, p.base.w, p.base.s, p.base.b, p.base.bits, p.base.group_size, p.base.mode, s);
+        const x_dt = mlx.mlx_array_dtype(x);
+        const base_dt: mlx.mlx_dtype = if (p.base.s.ctx != null) blk: {
+            const sdt = mlx.mlx_array_dtype(p.base.s);
+            break :blk if (sdt == .float16 or sdt == .bfloat16 or sdt == .float32) sdt else x_dt;
+        } else x_dt;
+
+        var x_base = mlx.mlx_array_new();
+        defer _ = mlx.mlx_array_free(x_base);
+        if (p.hadamard_block > 0 and p.signs_f32.ctx != null) {
+            _ = mlx.mlx_array_free(x_base);
+            x_base = try mtp.fwht(x, p.signs_f32, p.hadamard_block, false, base_dt, s);
+        } else if (x_dt == base_dt) {
+            try mlx.check(mlx.mlx_array_set(&x_base, x));
+        } else {
+            try mlx.check(mlx.mlx_astype(&x_base, x, base_dt, s));
+        }
+
+        const raw_y = if (p.base.s.ctx != null)
+            try qmatmulBits(x_base, p.base.w, p.base.s, p.base.b, p.base.bits, p.base.group_size, p.base.mode, s)
+        else blk: {
+            var mm = mlx.mlx_array_new();
+            errdefer _ = mlx.mlx_array_free(mm);
+            try mlx.check(mlx.mlx_matmul(&mm, x_base, p.base.w, s));
+            break :blk mm;
+        };
+
+        var base_y = mlx.mlx_array_new();
+        if (mlx.mlx_array_dtype(raw_y) == x_dt) {
+            _ = mlx.mlx_array_free(base_y);
+            base_y = raw_y;
+        } else {
+            defer _ = mlx.mlx_array_free(raw_y);
+            errdefer _ = mlx.mlx_array_free(base_y);
+            try mlx.check(mlx.mlx_astype(&base_y, raw_y, x_dt, s));
+        }
         errdefer _ = mlx.mlx_array_free(base_y);
 
+        if (p.a_t.ctx == null) return base_y;
+
         const lora_dt = mlx.mlx_array_dtype(p.a_t);
-        const x_dt = mlx.mlx_array_dtype(x);
         var x_in = mlx.mlx_array_new();
         defer _ = mlx.mlx_array_free(x_in);
         if (x_dt == lora_dt) {
@@ -220,6 +257,8 @@ const LoraTable = struct {
 const TableEmbed = struct {
     pub const Weights = struct {
         table: Linear,
+        signs_f32: Array = .{},
+        hadamard_block: c_int = 0,
         hidden: c_int,
         act: mlx.mlx_dtype = .bfloat16,
     };
@@ -236,7 +275,23 @@ const TableEmbed = struct {
         else blk: {
             const ts = try sub.take(w.table.s, flat, 0);
             const tb = if (w.table.b.ctx != null) try sub.take(w.table.b, flat, 0) else Array{};
-            break :blk try g.keep(try sub.call(mlx.mlx_dequantize, .{
+            if (w.hadamard_block > 0 and w.signs_f32.ctx != null) {
+                const dq = try sub.call(mlx.mlx_dequantize, .{
+                    taken,
+                    ts,
+                    tb,
+                    mlx.mlx_optional_int.some(@intCast(w.table.group_size)),
+                    mlx.mlx_optional_int.some(@intCast(w.table.bits)),
+                    w.table.mode.cstr(),
+                    Array{},
+                    mlx.mlx_optional_dtype{},
+                });
+                const unrot = try sub.adopt(try mtp.fwht(dq, w.signs_f32, w.hadamard_block, true, w.act, g.s));
+                break :blk try g.keep(unrot);
+            }
+            const sdt = mlx.mlx_array_dtype(w.table.s);
+            const dq_opt: mlx.mlx_optional_dtype = if (sdt == .float16) .{} else .{ .value = w.act, .has_value = true };
+            const dq = try sub.call(mlx.mlx_dequantize, .{
                 taken,
                 ts,
                 tb,
@@ -244,8 +299,9 @@ const TableEmbed = struct {
                 mlx.mlx_optional_int.some(@intCast(w.table.bits)),
                 w.table.mode.cstr(),
                 Array{},
-                mlx.mlx_optional_dtype{ .value = w.act, .has_value = true },
-            }));
+                dq_opt,
+            });
+            break :blk try g.keep(if (ops.dtype(dq) == w.act) dq else try sub.astype(dq, w.act));
         };
         return g.reshape(rows, &.{ sh[0], sh[1], w.hidden });
     }
@@ -544,7 +600,15 @@ const LmHead = struct {
 
     pub fn forward(w: *const Weights, c: *Ctx, x: Array) !Array {
         const g = c.g;
-        if (w.s.ctx != null or w.ext != null) return w.forward(g, x);
+        if (w.s.ctx != null or w.ext != null) {
+            const sdt = if (w.s.ctx != null) mlx.mlx_array_dtype(w.s) else ops.dtype(x);
+            const x_in = if (w.s.ctx != null and (sdt == .float16 or sdt == .bfloat16 or sdt == .float32) and ops.dtype(x) != sdt)
+                try g.astype(x, sdt)
+            else
+                x;
+            const y = try w.forward(g, x_in);
+            return if (ops.dtype(y) == .float16) g.astype(y, .bfloat16) else y;
+        }
         var t = g.scope();
         defer t.deinit();
         const sh = ops.shape(w.w);
@@ -635,6 +699,8 @@ const LoopedDense = struct {
         mixers: []const []const CrossPassMixer = &.{},
         final_norm: Array,
         head: Linear,
+        head_signs_f32: Array = .{},
+        hadamard_block: c_int = 0,
         mtp_pre_norm: bool = true,
         has_mtp: bool = false,
         loop_cd_omega: f32 = 0.0,
@@ -772,7 +838,12 @@ const LoopedDense = struct {
         }
 
         c.g = g;
-        const final = carried orelse try RmsNorm.forward(&w.final_norm, &c, h);
+        var final = carried orelse try RmsNorm.forward(&w.final_norm, &c, h);
+        if (w.hadamard_block > 0 and w.head_signs_f32.ctx != null) {
+            const hdt = if (w.head.s.ctx != null) mlx.mlx_array_dtype(w.head.s) else ops.dtype(final);
+            const rot_dt: mlx.mlx_dtype = if (hdt == .float16 or hdt == .bfloat16 or hdt == .float32) hdt else ops.dtype(final);
+            final = try g.adopt(try mtp.fwht(final, w.head_signs_f32, w.hadamard_block, false, rot_dt, g.s));
+        }
         var out = try run.finish(g, &c, final, LmHead, &w.head);
         if (run.want_hidden and w.mtp_pre_norm and w.has_mtp) {
             out.hidden = h;
@@ -815,6 +886,9 @@ const Loaded = struct {
     ws_passes: []WorkspacePass = &.{},
     mixers: [][]CrossPassMixer = &.{},
     owned: Owned = .{},
+    embed_signs_f32: Array = .{},
+    head_signs_f32: Array = .{},
+    mtp_head: Linear = .{},
     head: ?mtp.Head = null,
 
     fn release(m: *Loaded) void {
@@ -887,20 +961,39 @@ const Reader = struct {
         return a;
     }
 
-    /// Loads a 1-D norm / conv weight, casting F32 -> BF16 when needed so BF16 activations never promote to F32.
+    /// Loads a 1-D norm / conv weight, casting to F32 (when `keep_f32`) or BF16 so activations never mismatch dtype.
     fn norm(r: *const Reader, owned: *Owned, full: []const u8, keep_f32: bool) !Array {
         const raw = try r.need(full);
-        if (keep_f32 or mlx.mlx_array_dtype(raw) != .float32) {
+        const target_dt: mlx.mlx_dtype = if (keep_f32) .float32 else .bfloat16;
+        if (mlx.mlx_array_dtype(raw) == target_dt) {
             try owned.own(raw);
             return raw;
         }
         defer _ = mlx.mlx_array_free(raw);
-        var bf = mlx.mlx_array_new();
-        errdefer _ = mlx.mlx_array_free(bf);
-        try mlx.check(mlx.mlx_astype(&bf, raw, .bfloat16, r.s));
-        try mlx.check(mlx.mlx_array_eval(bf));
-        try owned.own(bf);
-        return bf;
+        var casted = mlx.mlx_array_new();
+        errdefer _ = mlx.mlx_array_free(casted);
+        try mlx.check(mlx.mlx_astype(&casted, raw, target_dt, r.s));
+        try mlx.check(mlx.mlx_array_eval(casted));
+        try owned.own(casted);
+        return casted;
+    }
+
+    fn loadSignsF32(r: *const Reader, owned: *Owned, base: []const u8) !Array {
+        if (r.c.hadamard_block == 0) return .{};
+        var nb: [320]u8 = undefined;
+        const raw = try r.share(try std.fmt.bufPrint(&nb, "{s}.signs", .{base}));
+        if (raw.ctx == null) return .{};
+        if (mlx.mlx_array_dtype(raw) == .float32) {
+            try owned.own(raw);
+            return raw;
+        }
+        defer _ = mlx.mlx_array_free(raw);
+        var sf = mlx.mlx_array_new();
+        errdefer _ = mlx.mlx_array_free(sf);
+        try mlx.check(mlx.mlx_astype(&sf, raw, .float32, r.s));
+        try mlx.check(mlx.mlx_array_eval(sf));
+        try owned.own(sf);
+        return sf;
     }
 
     fn solveQuant(r: *const Reader, w: Array, sc: Array, in_dim: u32) struct { bits: u32, gs: u32, mode: QuantMode } {
@@ -924,31 +1017,40 @@ const Reader = struct {
         };
     }
 
-    /// Loads `<base>` projection (dense pre-transposed to `[in, out]` in BF16, or packed quantized).
-    fn proj(r: *const Reader, base: []const u8, in_dim: u32) !Linear {
+    /// Loads `<base>` projection (dense pre-transposed to `[in, out]` in BF16, or packed quantized, plus optional Hadamard signs).
+    fn proj(r: *const Reader, owned: *Owned, base: []const u8, in_dim: u32) !Linear {
         var nb: [320]u8 = undefined;
         const w = try r.need(try std.fmt.bufPrint(&nb, "{s}.weight", .{base}));
         const sc = try r.share(try std.fmt.bufPrint(&nb, "{s}.scales", .{base}));
         const bi = try r.share(try std.fmt.bufPrint(&nb, "{s}.biases", .{base}));
-        if (sc.ctx != null) {
+        var lin: Linear = if (sc.ctx != null) blk: {
             const qp = r.solveQuant(w, sc, in_dim);
-            return .{ .w = w, .s = sc, .b = bi, .bits = qp.bits, .group_size = qp.gs, .mode = qp.mode };
+            break :blk .{ .w = w, .s = sc, .b = bi, .bits = qp.bits, .group_size = qp.gs, .mode = qp.mode };
+        } else blk: {
+            defer _ = mlx.mlx_array_free(w);
+            var src_w = mlx.mlx_array_new();
+            defer _ = mlx.mlx_array_free(src_w);
+            if (mlx.mlx_array_dtype(w) != .bfloat16) {
+                try mlx.check(mlx.mlx_astype(&src_w, w, .bfloat16, r.s));
+            } else {
+                try mlx.check(mlx.mlx_array_set(&src_w, w));
+            }
+            var t = mlx.mlx_array_new();
+            defer _ = mlx.mlx_array_free(t);
+            try mlx.check(mlx.mlx_transpose(&t, src_w, r.s));
+            const copy = try arr_util.materializedOwnedCopy(r.s, t);
+            errdefer _ = mlx.mlx_array_free(copy);
+            try mlx.check(mlx.mlx_array_eval(copy));
+            break :blk .{ .w = copy };
+        };
+        const signs = try r.loadSignsF32(owned, base);
+        if (signs.ctx != null) {
+            const payload = try gpa.create(LoraPayload);
+            payload.* = .{ .base = lin, .signs_f32 = signs, .hadamard_block = @intCast(r.c.hadamard_block) };
+            try owned.loras.append(gpa, payload);
+            lin.ext = .{ .t = &LoraTable.table, .w = .{ .w = .{ .ctx = lin.w.ctx }, .state = payload } };
         }
-        defer _ = mlx.mlx_array_free(w);
-        var src_w = mlx.mlx_array_new();
-        defer _ = mlx.mlx_array_free(src_w);
-        if (mlx.mlx_array_dtype(w) == .float32) {
-            try mlx.check(mlx.mlx_astype(&src_w, w, .bfloat16, r.s));
-        } else {
-            try mlx.check(mlx.mlx_array_set(&src_w, w));
-        }
-        var t = mlx.mlx_array_new();
-        defer _ = mlx.mlx_array_free(t);
-        try mlx.check(mlx.mlx_transpose(&t, src_w, r.s));
-        const copy = try arr_util.materializedOwnedCopy(r.s, t);
-        errdefer _ = mlx.mlx_array_free(copy);
-        try mlx.check(mlx.mlx_array_eval(copy));
-        return .{ .w = copy };
+        return lin;
     }
 
     /// Loads `[out, in]` table (`embed_tokens` or `lm_head`) without pre-transposing.
@@ -958,7 +1060,7 @@ const Reader = struct {
         const sc = try r.share(try std.fmt.bufPrint(&nb, "{s}.scales", .{base}));
         const bi = try r.share(try std.fmt.bufPrint(&nb, "{s}.biases", .{base}));
         if (sc.ctx == null) {
-            if (mlx.mlx_array_dtype(w) != .float32) return .{ .w = w };
+            if (mlx.mlx_array_dtype(w) == .bfloat16) return .{ .w = w };
             defer _ = mlx.mlx_array_free(w);
             var bf = mlx.mlx_array_new();
             errdefer _ = mlx.mlx_array_free(bf);
@@ -1003,12 +1105,14 @@ fn loadLayer(m: *Loaded, r: *const Reader, c: *const config.Config, i: u32, s: m
 
     const mixer: Mixer = if (c.linear(i)) blk: {
         const hidden = c.hidden_size;
-        var qkv = try r.proj(try r.name(&nb, "layers.{d}.linear_attn.in_proj_qkv", .{i}), hidden);
-        var z = try r.proj(try r.name(&nb, "layers.{d}.linear_attn.in_proj_z", .{i}), hidden);
-        var a = try r.proj(try r.name(&nb, "layers.{d}.linear_attn.in_proj_a", .{i}), hidden);
-        var bb = try r.proj(try r.name(&nb, "layers.{d}.linear_attn.in_proj_b", .{i}), hidden);
-        const out = try r.proj(try r.name(&nb, "layers.{d}.linear_attn.out_proj", .{i}), c.linear_num_value_heads * c.linear_value_head_dim);
-        const in_j = if (qkv.s.ctx != null) try joinRows(&m.owned, &.{ &qkv, &z, &a, &bb }, s) else Joined{};
+        var qkv = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.in_proj_qkv", .{i}), hidden);
+        var z = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.in_proj_z", .{i}), hidden);
+        var a = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.in_proj_a", .{i}), hidden);
+        var bb = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.in_proj_b", .{i}), hidden);
+        const out = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.out_proj", .{i}), c.linear_num_value_heads * c.linear_value_head_dim);
+        const can_join_gdn = qkv.s.ctx != null and z.s.ctx != null and a.s.ctx != null and bb.s.ctx != null and
+            qkv.ext == null and z.ext == null and a.ext == null and bb.ext == null;
+        const in_j = if (can_join_gdn) try joinRows(&m.owned, &.{ &qkv, &z, &a, &bb }, s) else Joined{};
         for ([_]Linear{ qkv, z, a, bb, out }) |l| try m.owned.linear(l);
 
         var conv_w = try r.norm(&m.owned, try r.name(&nb, "layers.{d}.linear_attn.conv1d.weight", .{i}), false);
@@ -1036,11 +1140,13 @@ fn loadLayer(m: *Loaded, r: *const Reader, c: *const config.Config, i: u32, s: m
         } };
     } else blk: {
         const hidden = c.hidden_size;
-        var q = try r.proj(try r.name(&nb, "layers.{d}.self_attn.q_proj", .{i}), hidden);
-        var k = try r.proj(try r.name(&nb, "layers.{d}.self_attn.k_proj", .{i}), hidden);
-        var v = try r.proj(try r.name(&nb, "layers.{d}.self_attn.v_proj", .{i}), hidden);
-        const o = try r.proj(try r.name(&nb, "layers.{d}.self_attn.o_proj", .{i}), c.num_attention_heads * c.head_dim);
-        const qkv = if (kit.mlx_device.naxAvailable() and q.s.ctx != null) try joinRows(&m.owned, &.{ &q, &k, &v }, s) else Joined{};
+        var q = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.self_attn.q_proj", .{i}), hidden);
+        var k = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.self_attn.k_proj", .{i}), hidden);
+        var v = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.self_attn.v_proj", .{i}), hidden);
+        const o = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.self_attn.o_proj", .{i}), c.num_attention_heads * c.head_dim);
+        const can_join_qkv = kit.mlx_device.naxAvailable() and q.s.ctx != null and k.s.ctx != null and v.s.ctx != null and
+            q.ext == null and k.ext == null and v.ext == null;
+        const qkv = if (can_join_qkv) try joinRows(&m.owned, &.{ &q, &k, &v }, s) else Joined{};
         for ([_]Linear{ q, k, v, o }) |l| try m.owned.linear(l);
         break :blk .{ .attn = .{
             .q = q,
@@ -1062,10 +1168,13 @@ fn loadLayer(m: *Loaded, r: *const Reader, c: *const config.Config, i: u32, s: m
         } };
     };
 
-    var gate = try r.proj(try r.name(&nb, "layers.{d}.mlp.gate_proj", .{i}), c.hidden_size);
-    var up = try r.proj(try r.name(&nb, "layers.{d}.mlp.up_proj", .{i}), c.hidden_size);
-    const down = try r.proj(try r.name(&nb, "layers.{d}.mlp.down_proj", .{i}), c.intermediate_size);
-    const gu = if (gate.s.ctx != null) try joinRows(&m.owned, &.{ &gate, &up }, s) else Joined{};
+    var gate = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.mlp.gate_proj", .{i}), c.hidden_size);
+    var up = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.mlp.up_proj", .{i}), c.hidden_size);
+    const down = try r.proj(&m.owned, try r.name(&nb, "layers.{d}.mlp.down_proj", .{i}), c.intermediate_size);
+    const gu = if (gate.s.ctx != null and up.s.ctx != null and gate.ext == null and up.ext == null)
+        try joinRows(&m.owned, &.{ &gate, &up }, s)
+    else
+        Joined{};
     for ([_]Linear{ gate, up, down }) |l| try m.owned.linear(l);
 
     return .{
@@ -1135,8 +1244,27 @@ fn attachLinearLora(
     try eval_list.append(gpa, a_t);
     try eval_list.append(gpa, b_t);
 
+    var base_lin = lin.*;
+    var signs_f32: Array = .{};
+    var had_blk: c_int = 0;
+    if (lin.ext) |existing| {
+        if (existing.w.state) |st| {
+            const prev: *const LoraPayload = @ptrCast(@alignCast(st));
+            base_lin = prev.base;
+            signs_f32 = prev.signs_f32;
+            had_blk = prev.hadamard_block;
+        }
+    }
+    base_lin.ext = null;
+
     const payload = try gpa.create(LoraPayload);
-    payload.* = .{ .base = lin.*, .a_t = a_t, .b_t = b_t };
+    payload.* = .{
+        .base = base_lin,
+        .signs_f32 = signs_f32,
+        .hadamard_block = had_blk,
+        .a_t = a_t,
+        .b_t = b_t,
+    };
     try owned.loras.append(gpa, payload);
 
     const ext: ExtWeight = .{
@@ -1355,8 +1483,10 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
     }
 
     var nb: [256]u8 = undefined;
-    const embed = try r.tableAt(try r.name(&nb, "embed_tokens", .{}), c.hidden_size);
+    const embed_base = try r.name(&nb, "embed_tokens", .{});
+    const embed = try r.tableAt(embed_base, c.hidden_size);
     try m.owned.linear(embed);
+    m.embed_signs_f32 = try r.loadSignsF32(&m.owned, embed_base);
     const final_norm = try r.norm(&m.owned, try r.name(&nb, "norm.weight", .{}), false);
 
     const head: Linear = blk: {
@@ -1367,15 +1497,23 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
             if (r.has(try std.fmt.bufPrint(&kb_w, "{s}.weight", .{base}))) {
                 const hd = try r.tableAt(base, c.hidden_size);
                 try m.owned.linear(hd);
+                m.head_signs_f32 = try r.loadSignsF32(&m.owned, base);
                 break :blk hd;
             }
         }
         if (!c.tie_word_embeddings) return error.MissingWeight;
+        m.head_signs_f32 = m.embed_signs_f32;
         break :blk embed;
     };
 
     m.base.weights = .{
-        .embed = .{ .table = embed, .hidden = @intCast(c.hidden_size), .act = act },
+        .embed = .{
+            .table = embed,
+            .signs_f32 = m.embed_signs_f32,
+            .hadamard_block = @intCast(c.hadamard_block),
+            .hidden = @intCast(c.hidden_size),
+            .act = act,
+        },
         .prelude = m.prelude,
         .core_pass0 = m.core_pass0,
         .core_extra = m.core_extra,
@@ -1384,6 +1522,8 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
         .mixers = m.mixers,
         .final_norm = final_norm,
         .head = head,
+        .head_signs_f32 = m.head_signs_f32,
+        .hadamard_block = @intCast(c.hadamard_block),
         .mtp_pre_norm = lp.mtp_pre_norm,
         .has_mtp = c.has_mtp,
         .loop_cd_omega = lp.loop_cd_omega,
@@ -1391,8 +1531,8 @@ fn loadModel(ctx: *const abi.LoadCtx) !*Loaded {
         .loop_cd_rms_match = lp.loop_cd_rms_match,
     };
 
-    kit.log.info("[looped_qwen38] loaded v3.1 recurrent adapter: T={d}, core={d}..{d}, cache_slots={d}, mtp={}, cd_omega={d:.3}\n", .{
-        lp.num_passes, lp.core_start, lp.core_end, c.cacheLayers(), c.has_mtp, lp.loop_cd_omega,
+    kit.log.info("[looped_qwen38] loaded v3.1 recurrent adapter: T={d}, core={d}..{d}, cache_slots={d}, mtp={}, cd_omega={d:.3}, hadamard_block={d}\n", .{
+        lp.num_passes, lp.core_start, lp.core_end, c.cacheLayers(), c.has_mtp, lp.loop_cd_omega, c.hadamard_block,
     });
     return m;
 }
@@ -1419,11 +1559,100 @@ pub fn forward(mp: *anyopaque, f: *const abi.Forward, out: *abi.ForwardOut) call
     return run_mod.tableForward(LoopedDense, &m.base, f, out);
 }
 
+fn buildUnrotatedMtpHead(owned: *Owned, head: *const Linear, head_signs_f32: Array, block: c_int, s: mlx.mlx_stream) !Linear {
+    const sh = mlx.getShape(head.w);
+    if (sh.len < 2 or head.s.ctx == null) return head.*;
+    const vocab: c_int = sh[0];
+    const w_cols: c_int = sh[1];
+    const s_cols: c_int = mlx.getShape(head.s)[1];
+    const chunk_rows: c_int = 16384;
+
+    var w_parts: std.ArrayList(Array) = .empty;
+    defer {
+        for (w_parts.items) |a| _ = mlx.mlx_array_free(a);
+        w_parts.deinit(gpa);
+    }
+    var s_parts: std.ArrayList(Array) = .empty;
+    defer {
+        for (s_parts.items) |a| _ = mlx.mlx_array_free(a);
+        s_parts.deinit(gpa);
+    }
+    var b_parts: std.ArrayList(Array) = .empty;
+    defer {
+        for (b_parts.items) |a| _ = mlx.mlx_array_free(a);
+        b_parts.deinit(gpa);
+    }
+
+    var start: c_int = 0;
+    while (start < vocab) : (start += chunk_rows) {
+        const stop: c_int = @min(vocab, start + chunk_rows);
+        var cw = mlx.mlx_array_new();
+        defer _ = mlx.mlx_array_free(cw);
+        try mlx.check(mlx.mlx_slice(&cw, head.w, &[_]c_int{ start, 0 }, 2, &[_]c_int{ stop, w_cols }, 2, &[_]c_int{ 1, 1 }, 2, s));
+        var cs = mlx.mlx_array_new();
+        defer _ = mlx.mlx_array_free(cs);
+        try mlx.check(mlx.mlx_slice(&cs, head.s, &[_]c_int{ start, 0 }, 2, &[_]c_int{ stop, s_cols }, 2, &[_]c_int{ 1, 1 }, 2, s));
+        var cb = mlx.mlx_array_new();
+        defer _ = mlx.mlx_array_free(cb);
+        if (head.b.ctx != null) {
+            try mlx.check(mlx.mlx_slice(&cb, head.b, &[_]c_int{ start, 0 }, 2, &[_]c_int{ stop, s_cols }, 2, &[_]c_int{ 1, 1 }, 2, s));
+        }
+
+        var dq = mlx.mlx_array_new();
+        defer _ = mlx.mlx_array_free(dq);
+        try mlx.check(mlx.mlx_dequantize(&dq, cw, cs, cb, mlx.mlx_optional_int.some(@intCast(head.group_size)), mlx.mlx_optional_int.some(@intCast(head.bits)), head.mode.cstr(), .{}, .{}, s));
+
+        const unrot = try mtp.fwht(dq, head_signs_f32, block, true, .bfloat16, s);
+        defer _ = mlx.mlx_array_free(unrot);
+
+        var qvec = mlx.mlx_vector_array_new();
+        defer _ = mlx.mlx_vector_array_free(qvec);
+        try mlx.check(mlx.mlx_quantize(&qvec, unrot, mlx.mlx_optional_int.some(64), mlx.mlx_optional_int.some(8), "affine", .{}, s));
+
+        var qw = mlx.mlx_array_new();
+        errdefer _ = mlx.mlx_array_free(qw);
+        try mlx.check(mlx.mlx_vector_array_get(&qw, qvec, 0));
+        var qs = mlx.mlx_array_new();
+        errdefer _ = mlx.mlx_array_free(qs);
+        try mlx.check(mlx.mlx_vector_array_get(&qs, qvec, 1));
+        var qb = mlx.mlx_array_new();
+        errdefer _ = mlx.mlx_array_free(qb);
+        try mlx.check(mlx.mlx_vector_array_get(&qb, qvec, 2));
+        try ops.evalMany(&.{ qw, qs, qb });
+        try w_parts.append(gpa, qw);
+        try s_parts.append(gpa, qs);
+        try b_parts.append(gpa, qb);
+    }
+
+    const concat0 = struct {
+        fn run(items: []const Array, st: mlx.mlx_stream) !Array {
+            const vec = mlx.mlx_vector_array_new_data(items.ptr, items.len);
+            defer _ = mlx.mlx_vector_array_free(vec);
+            var out = mlx.mlx_array_new();
+            errdefer _ = mlx.mlx_array_free(out);
+            try mlx.check(mlx.mlx_concatenate_axis(&out, vec, 0, st));
+            return out;
+        }
+    }.run;
+
+    const full_w = try concat0(w_parts.items, s);
+    errdefer _ = mlx.mlx_array_free(full_w);
+    const full_s = try concat0(s_parts.items, s);
+    errdefer _ = mlx.mlx_array_free(full_s);
+    const full_b = try concat0(b_parts.items, s);
+    errdefer _ = mlx.mlx_array_free(full_b);
+    try ops.evalMany(&.{ full_w, full_s, full_b });
+
+    const out_lin: Linear = .{ .w = full_w, .s = full_s, .b = full_b, .bits = 8, .group_size = 64, .mode = .affine };
+    try owned.linear(out_lin);
+    return out_lin;
+}
+
 pub fn trunkWeight(mp: *anyopaque, which: abi.TrunkWeight, out: *quant_abi.Weight) callconv(.c) Verdict {
     const m: *Loaded = @ptrCast(@alignCast(mp));
     const l = switch (which) {
         .embed => &m.base.weights.embed.table,
-        .head => &m.base.weights.head,
+        .head => if (m.mtp_head.w.ctx != null) &m.mtp_head else &m.base.weights.head,
     };
     if (l.w.ctx == null) return Verdict.refuse(.unsupported, "looped_qwen38: missing trunk weight");
     out.* = .{ .w = .{ .ctx = l.w.ctx }, .scales = .{ .ctx = l.s.ctx }, .biases = .{ .ctx = l.b.ctx } };
@@ -1437,7 +1666,14 @@ pub fn trunkWeight(mp: *anyopaque, which: abi.TrunkWeight, out: *quant_abi.Weigh
 fn headLoad(mp: *anyopaque, ctx: *const abi.LoadCtx) callconv(.c) Verdict {
     const m: *Loaded = @ptrCast(@alignCast(mp));
     if (m.head != null) return .ok;
-    m.head = mtp.load(config.of(ctx.parsed), &m.base.weights.embed.table, ctx.dir, ctx.model_dir.slice(), .{ .ctx = ctx.stream.ctx }) catch |e| {
+    const c = config.of(ctx.parsed);
+    const s: mlx.mlx_stream = .{ .ctx = ctx.stream.ctx };
+    if (c.hadamard_block > 0 and m.head_signs_f32.ctx != null and m.mtp_head.w.ctx == null) {
+        m.mtp_head = buildUnrotatedMtpHead(&m.owned, &m.base.weights.head, m.head_signs_f32, @intCast(c.hadamard_block), s) catch |e| {
+            return Verdict.named(.failed, @errorName(e));
+        };
+    }
+    m.head = mtp.load(c, &m.base.weights.embed.table, m.embed_signs_f32, m.head_signs_f32, ctx.dir, ctx.model_dir.slice(), s) catch |e| {
         return Verdict.named(.failed, @errorName(e));
     };
     return .ok;
