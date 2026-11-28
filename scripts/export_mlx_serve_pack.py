@@ -292,7 +292,20 @@ def main() -> None:
         "--num-passes",
         type=int,
         default=3,
-        help="Default recurrent core passes T in config.json (1, 2, or 3; default: 3)",
+        help="Default recurrent core passes T in config.json (1..8; default: 3)",
+    )
+    ap.add_argument(
+        "--mtp-pre-norm",
+        dest="mtp_pre_norm",
+        action="store_true",
+        default=None,
+        help="Set looped_qwen.mtp_pre_norm=True in exported config.json",
+    )
+    ap.add_argument(
+        "--no-mtp-pre-norm",
+        dest="mtp_pre_norm",
+        action="store_false",
+        help="Set looped_qwen.mtp_pre_norm=False in exported config.json",
     )
     ap.add_argument(
         "--loop-cd-omega",
@@ -312,6 +325,9 @@ def main() -> None:
         help="Output zero-copy pack directory (default: ~/.mlx-serve/models/Looped-Qwen3.8-27B)",
     )
     args = ap.parse_args()
+
+    if not (1 <= int(args.num_passes) <= 8):
+        ap.error(f"--num-passes must be in 1..8, got {args.num_passes}")
 
     if args.probe_local:
         found = find_local_qwen38_base(preferred_bits=args.bits)
@@ -421,6 +437,12 @@ def main() -> None:
         else (0.15 if int(args.num_passes) >= 3 else 0.0)
     )
 
+    mtp_pre_norm = (
+        bool(args.mtp_pre_norm)
+        if args.mtp_pre_norm is not None
+        else bool(lc.get("mtp_pre_norm", has_calibrated_mtp))
+    )
+
     # Write config.json with looped_qwen block
     cfg = json.loads((base / "config.json").read_text())
     cfg["looped_qwen"] = {
@@ -429,7 +451,7 @@ def main() -> None:
         "num_passes": int(args.num_passes),
         "lora_alpha": float(lc.get("lora_alpha", 32.0)),
         "coda_lora_layers": int(lc.get("coda_lora_layers", 12)),
-        "mtp_pre_norm": True,
+        "mtp_pre_norm": mtp_pre_norm,
         "loop_cd_omega": omega,
         "loop_cd_ref": str(args.loop_cd_ref),
         "loop_cd_rms_match": True,
