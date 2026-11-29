@@ -34,6 +34,51 @@ DEFAULT_LOOP_CONFIG = {
 }
 
 
+def write_pack_file(path: Path, text: str) -> None:
+    """Write a pack-owned file, replacing any symlink left by an older export.
+
+    Path.write_text follows symlinks, so writing to a stale link would overwrite
+    the base model's own file instead of creating the pack's copy.
+    """
+    if path.is_symlink():
+        path.unlink()
+    path.write_text(text)
+
+
+def check_out_dir(out: Path, base: Path) -> None:
+    """Refuse a pack dir that is, contains, or sits inside the base model dir.
+
+    The export unlinks and relinks entries in `out`; with `out` resolving to the
+    base, that deletes the base model's own weight files.
+    """
+    base = base.resolve()
+    if out == base or base in out.parents or out in base.parents:
+        raise SystemExit(
+            f"Refusing to export: pack dir {out} overlaps the base model dir {base}. "
+            "Pass --out (or LOOPED_QWEN_PACK_DIR) pointing at a separate directory."
+        )
+
+
+def remove_base_links(out: Path, base: Path) -> None:
+    """Drop symlinks an earlier export made into the base dir.
+
+    The link loop below only refreshes names the base has now and does not skip,
+    so links to removed base files, or to names later added to the skip list
+    (a stock `mtp`, a `drafter/`), would otherwise stay in the pack.
+    """
+    if not out.is_dir():
+        return
+    base_real = os.path.realpath(base)
+    for entry in out.iterdir():
+        if not entry.is_symlink():
+            continue
+        target = os.path.join(out, os.readlink(entry))
+        # Resolve the directory part only: base entries can themselves be links (HF blobs).
+        where = os.path.realpath(os.path.dirname(target))
+        if os.path.realpath(target) == base_real or where == base_real or where.startswith(base_real + os.sep):
+            entry.unlink()
+
+
 def safetensors_keys(path: Path) -> list[str]:
     with path.open("rb") as f:
         hdr_len = struct.unpack("<Q", f.read(8))[0]
@@ -322,6 +367,7 @@ def main() -> None:
 
     base = _resolve_base_model(args.base_model, preferred_bits=args.bits)
     out = Path(args.out).expanduser().resolve()
+    check_out_dir(out, base)
     out.mkdir(parents=True, exist_ok=True)
 
     if args.checkpoint:
@@ -364,6 +410,7 @@ def main() -> None:
         "drafter",
         ".DS_Store",
     }
+    remove_base_links(out, base)
     for item in sorted(base.iterdir()):
         if item.name in skip or item.name.endswith(".partial"):
             continue
@@ -376,11 +423,15 @@ def main() -> None:
 
     # Write generation_config.json with Qwen3.8 thinking-mode sampler (temperature=0.6 instead of 1.0)
     base_gen = base / "generation_config.json"
+    dst_gen = out / "generation_config.json"
     if base_gen.is_file():
         gen_cfg = json.loads(base_gen.read_text())
         if float(gen_cfg.get("temperature", 0.6)) >= 0.99:
             gen_cfg["temperature"] = 0.6
-        (out / "generation_config.json").write_text(json.dumps(gen_cfg, indent=2) + "\n")
+        write_pack_file(dst_gen, json.dumps(gen_cfg, indent=2) + "\n")
+    elif dst_gen.is_symlink():
+        # A link from an older export would keep serving the base sampler.
+        dst_gen.unlink()
 
     # Symlink adapter checkpoint
     adapter_name = "loop_adapter.safetensors"
@@ -429,7 +480,7 @@ def main() -> None:
     for k in adapter_keys:
         weight_map[k] = adapter_name
     idx["weight_map"] = weight_map
-    (out / "model.safetensors.index.json").write_text(json.dumps(idx, indent=2) + "\n")
+    write_pack_file(out / "model.safetensors.index.json", json.dumps(idx, indent=2) + "\n")
 
     omega = (
         float(args.loop_cd_omega)
@@ -460,7 +511,7 @@ def main() -> None:
         "loop_cd_ref": str(args.loop_cd_ref),
         "loop_cd_rms_match": True,
     }
-    (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    write_pack_file(out / "config.json", json.dumps(cfg, indent=2) + "\n")
     print(
         f"Exported mlx-serve pack -> {out} "
         f"(base={base.name}, {len(adapter_keys)} adapter tensors, T={args.num_passes}, cd_omega={omega}, mtp={has_calibrated_mtp})"
