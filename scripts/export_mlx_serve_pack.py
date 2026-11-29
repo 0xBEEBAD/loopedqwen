@@ -292,7 +292,7 @@ def main() -> None:
         "--num-passes",
         type=int,
         default=3,
-        help="Default recurrent core passes T in config.json (1, 2, or 3; default: 3)",
+        help="Default recurrent core passes T in config.json (1, 2, 3, or 4; default: 3 with LoopCD=0.15)",
     )
     ap.add_argument(
         "--loop-cd-omega",
@@ -353,9 +353,10 @@ def main() -> None:
             print(f"Fetching calibrated BF16 MTP drafter (model-mtp.safetensors) from {args.adapter_repo}...")
             mtp_path = _download_hf_file(args.adapter_repo, "model-mtp.safetensors")
 
-    # Symlink all base files except config.json, index, and uncalibrated stock mtp / DFlash drafter dirs
+    # Symlink all base files except config.json, generation_config.json, index, and stock mtp/drafter dirs
     skip = {
         "config.json",
+        "generation_config.json",
         "model.safetensors.index.json",
         "model-mtp.safetensors",
         "mtp.safetensors",
@@ -372,6 +373,14 @@ def main() -> None:
                 continue
             dst.unlink()
         os.symlink(item, dst)
+
+    # Write generation_config.json with Qwen3.8 thinking-mode sampler (temperature=0.6 instead of 1.0)
+    base_gen = base / "generation_config.json"
+    if base_gen.is_file():
+        gen_cfg = json.loads(base_gen.read_text())
+        if float(gen_cfg.get("temperature", 0.6)) >= 0.99:
+            gen_cfg["temperature"] = 0.6
+        (out / "generation_config.json").write_text(json.dumps(gen_cfg, indent=2) + "\n")
 
     # Symlink adapter checkpoint
     adapter_name = "loop_adapter.safetensors"
@@ -391,20 +400,27 @@ def main() -> None:
     elif dst_mtp.is_symlink() or dst_mtp.exists():
         dst_mtp.unlink()
 
-    # Merge model.safetensors.index.json (stripping stock mtp.* keys when calibrated sidecar is attached)
+    def _skip_weight_key(k: str) -> bool:
+        if k.startswith("vision_tower.") or k.startswith("visual.") or k.startswith("model.visual."):
+            return True
+        if has_calibrated_mtp and (k == "mtp" or k.startswith("mtp.") or ".mtp." in k):
+            return True
+        return False
+
+    # Merge model.safetensors.index.json (stripping un-loaded vision_tower.* and stock mtp.* keys)
     base_idx_path = base / "model.safetensors.index.json"
     if base_idx_path.is_file():
         idx = json.loads(base_idx_path.read_text())
         weight_map = {
             k: v
             for k, v in idx.get("weight_map", {}).items()
-            if not (has_calibrated_mtp and (k == "mtp" or k.startswith("mtp.") or ".mtp." in k))
+            if not _skip_weight_key(k)
         }
     else:
         weight_map = {}
         for sf in sorted(base.glob("*.safetensors")):
             for k in safetensors_keys(sf):
-                if has_calibrated_mtp and (k == "mtp" or k.startswith("mtp.") or ".mtp." in k):
+                if _skip_weight_key(k):
                     continue
                 weight_map[k] = sf.name
         idx = {"metadata": {}, "weight_map": weight_map}
@@ -421,12 +437,22 @@ def main() -> None:
         else (0.15 if int(args.num_passes) >= 3 else 0.0)
     )
 
-    # Write config.json with looped_qwen block
+    # Write config.json with looped_qwen block (and strip vision_config so mlx-serve bills text trunk only)
     cfg = json.loads((base / "config.json").read_text())
+    cfg.pop("vision_config", None)
+    if isinstance(cfg.get("generation_config"), dict) and float(cfg["generation_config"].get("temperature", 0.6)) >= 0.99:
+        cfg["generation_config"]["temperature"] = 0.6
+    if float(cfg.get("temperature", 0.6)) >= 0.99:
+        cfg["temperature"] = 0.6
     cfg["looped_qwen"] = {
         "core_start": int(lc.get("core_start", 24)),
         "core_end": int(lc.get("core_end", 40)),
         "num_passes": int(args.num_passes),
+        "trained_t_max": int(lc.get("num_passes", 4)),
+        "mode": str(lc.get("mode", "gated_workspace")),
+        "entry_rank": int(lc.get("entry_rank", 256)),
+        "mixer_rank": int(lc.get("mixer_rank", 256)),
+        "per_pass_conditioning": bool(lc.get("per_pass_conditioning", True)),
         "lora_alpha": float(lc.get("lora_alpha", 32.0)),
         "coda_lora_layers": int(lc.get("coda_lora_layers", 12)),
         "mtp_pre_norm": True,

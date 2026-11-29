@@ -35,7 +35,10 @@ HOST="127.0.0.1"
 START_NOW="1"
 OPEN_BROWSER="1"
 SKIP_MODELS="0"
+MTP_EXPLICIT=""   # "" (auto by RAM) | 1 (force MTP) | 0 (force --no-mtp)
 NO_MTP="0"
+CTX_SIZE=""
+KV_QUANT=""
 DRY_RUN="0"
 INSTALL_ROOT="${LOOPED_QWEN_HOME:-$HOME/.looped-qwen}"
 PACK_OUT="${LOOPED_QWEN_PACK_DIR:-$HOME/.mlx-serve/models/Looped-Qwen3.8-27B}"
@@ -59,7 +62,10 @@ Model & runtime options:
   --variant <v3.1|v3>    Adapter checkpoint variant (default: v3.1)
   --passes <1|2|3|4>     Default recurrent core passes T (default: 3)
   --omega <float>        LoopCD-Hidden weight (default: 0.15 for T>=3, 0.0 for T<3)
-  --no-mtp               Skip the 810 MB calibrated BF16 MTP speculative drafter
+  --mtp                  Force-enable the 810 MB BF16 MTP drafter (default on 32 GB+ Macs)
+  --no-mtp               Skip the BF16 MTP drafter (auto-selected on <32 GB Macs to preserve 16k+ context)
+  --ctx-size <n>         Context window size for mlx-serve (auto-sets 16384 on <32 GB Macs)
+  --kv-quant <4|8>       KV-cache quantization bits for mlx-serve (auto-sets 8 on <32 GB Macs)
   --port <n>             HTTP server port in mlx-serve mode (default: 11234)
   --host <ip>            HTTP server bind address (default: 127.0.0.1)
   --out <dir>            Pack output directory (default: ~/.mlx-serve/models/Looped-Qwen3.8-27B)
@@ -82,7 +88,10 @@ while [[ $# -gt 0 ]]; do
     --variant) VARIANT="$2"; shift 2 ;;
     --passes) NUM_PASSES="$2"; shift 2 ;;
     --omega) CD_OMEGA="$2"; shift 2 ;;
-    --no-mtp) NO_MTP="1"; shift ;;
+    --mtp) MTP_EXPLICIT="1"; NO_MTP="0"; shift ;;
+    --no-mtp) MTP_EXPLICIT="0"; NO_MTP="1"; shift ;;
+    --ctx-size) CTX_SIZE="$2"; shift 2 ;;
+    --kv-quant) KV_QUANT="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --host) HOST="$2"; shift 2 ;;
     --out) PACK_OUT="$2"; shift 2 ;;
@@ -124,6 +133,18 @@ if [[ -z "$CD_OMEGA" ]]; then
   fi
 fi
 
+if [[ -z "$MTP_EXPLICIT" && "$BACKEND" == "mlx-serve" && "$RAM_GB" -lt 32 ]]; then
+  # On 24 GB Macs, MTP sidecar (0.79 GB) + mlx-serve's 3-bit coarse rerank head (0.52 GB) = 1.31 GB,
+  # which clamps KV context down to ~890 tokens. Disabling MTP by default + 8-bit KV gives a full 16k+ window!
+  NO_MTP="1"
+fi
+if [[ -z "$CTX_SIZE" && "$BACKEND" == "mlx-serve" && "$RAM_GB" -lt 32 ]]; then
+  CTX_SIZE="16384"
+fi
+if [[ -z "$KV_QUANT" && "$BACKEND" == "mlx-serve" && "$RAM_GB" -lt 32 ]]; then
+  KV_QUANT="8"
+fi
+
 SCRIPT_SOURCE_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -137,7 +158,7 @@ if [[ -n "$SCRIPT_SOURCE_DIR" && -f "$SCRIPT_SOURCE_DIR/scripts/export_mlx_serve
   cp "$SCRIPT_SOURCE_DIR/scripts/export_mlx_serve_pack.py" "$EXPORT_SCRIPT"
 elif [[ -n "$SCRIPT_SOURCE_DIR" && -f "$SCRIPT_SOURCE_DIR/export_mlx_serve_pack.py" ]]; then
   cp "$SCRIPT_SOURCE_DIR/export_mlx_serve_pack.py" "$EXPORT_SCRIPT"
-elif [[ ! -f "$EXPORT_SCRIPT" ]]; then
+else
   curl -fsSL --retry 3 \
     -o "$EXPORT_SCRIPT" \
     "https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/export_mlx_serve_pack.py"
@@ -168,7 +189,10 @@ echo "=================================================================="
 echo "  Unified Memory          : ${RAM_GB} GB"
 echo "  Base Qwen3.8-27B Pack   : ${DISPLAY_BASE}"
 echo "  Looped Adapter          : ${VARIANT} (T=${NUM_PASSES}, LoopCD omega=${CD_OMEGA})"
-echo "  BF16 MTP Speculative    : $([[ "$NO_MTP" == "1" ]] && echo "disabled" || echo "enabled (3.57 accepted drafts/round)")"
+echo "  BF16 MTP Speculative    : $([[ "$NO_MTP" == "1" ]] && ([[ "$RAM_GB" -lt 32 && -z "$MTP_EXPLICIT" ]] && echo "disabled on ${RAM_GB} GB Mac to preserve 16k context (--mtp to force)" || echo "disabled") || echo "enabled (3.57 accepted drafts/round)")"
+if [[ "$BACKEND" == "mlx-serve" && -n "$CTX_SIZE" ]]; then
+  echo "  Context Window          : ${CTX_SIZE} tokens${KV_QUANT:+ (${KV_QUANT}-bit KV cache)}"
+fi
 if [[ "$BACKEND" == "mlx-serve" ]]; then
   echo "  Output Pack             : ${PACK_OUT}"
   echo "  CLI Launcher            : $HOME/.local/bin/looped-qwen"
@@ -480,6 +504,8 @@ PORT="\${LOOPED_QWEN_PORT:-$PORT}"
 HOST="\${LOOPED_QWEN_HOST:-$HOST}"
 PASSES="\${LOOPED_QWEN38_NUM_PASSES:-}"
 OMEGA="\${LOOPED_QWEN38_CD_OMEGA:-}"
+CTX_SIZE="\${LOOPED_QWEN_CTX_SIZE:-$CTX_SIZE}"
+KV_QUANT="\${LOOPED_QWEN_KV_QUANT:-$KV_QUANT}"
 MLX_BIN="$MLX_SERVE_BIN"
 MLX_LIB="$MLX_SERVE_LIB_DIR"
 
@@ -492,6 +518,8 @@ while [[ \$# -gt 0 ]]; do
     serve) MODE="serve"; shift ;;
     --passes) PASSES="\$2"; shift 2 ;;
     --omega) OMEGA="\$2"; shift 2 ;;
+    --ctx-size) CTX_SIZE="\$2"; shift 2 ;;
+    --kv-quant) KV_QUANT="\$2"; shift 2 ;;
     --port) PORT="\$2"; shift 2 ;;
     --host) HOST="\$2"; shift 2 ;;
     --model) PACK_DIR="\$2"; shift 2 ;;
@@ -502,6 +530,8 @@ done
 
 [[ -n "\$PASSES" ]] && export LOOPED_QWEN38_NUM_PASSES="\$PASSES"
 [[ -n "\$OMEGA" ]] && export LOOPED_QWEN38_CD_OMEGA="\$OMEGA"
+[[ -n "\$CTX_SIZE" ]] && EXTRA=(--ctx-size "\$CTX_SIZE" "\${EXTRA[@]+\${EXTRA[@]}}")
+[[ -n "\$KV_QUANT" ]] && EXTRA=(--kv-quant "\$KV_QUANT" "\${EXTRA[@]+\${EXTRA[@]}}")
 if [[ -n "\$MLX_LIB" ]]; then
   export DYLD_LIBRARY_PATH="\$MLX_LIB\${DYLD_LIBRARY_PATH:+:\$DYLD_LIBRARY_PATH}"
 fi

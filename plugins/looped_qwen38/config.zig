@@ -410,8 +410,9 @@ pub fn parse(dir: *const abi.PackDir, config_json: abi.Str, settings_json: abi.S
     p.chat.tool_dialect = .qwen_xml;
     p.chat.sampling_defaults = .{ .top_k = 20, .top_p = 0.95 };
     if (!stub) kit.generation.apply(dir, s);
-    p.chat.thinking_default = .off;
+    p.chat.thinking_default = .on;
     p.chat.reasoning_dialect = .think_tags;
+    p.chat.effort_vocab = .qwen38;
 
     var sections: [3]u32 = .{ 0, 0, 0 };
     const vision = field(root, "vision_config") != null;

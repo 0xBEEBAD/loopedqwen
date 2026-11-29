@@ -26,7 +26,7 @@ const compiled = kit.bases.blocks.compiled;
 pub const config = @import("config.zig");
 const mtp = @import("mtp.zig");
 
-pub const version = "0.3.3";
+pub const version = "0.3.4";
 
 pub const plugin = kit.sdk.Plugin{
     .name = "looped_qwen38",
@@ -37,7 +37,7 @@ pub const plugin = kit.sdk.Plugin{
             .name = "LOOPED_QWEN38_NUM_PASSES",
             .kind = .number,
             .default = "",
-            .help = "Override recurrent core passes T (1, 2, or 3); empty uses config.json looped_qwen.num_passes",
+            .help = "Override recurrent core passes T (1, 2, 3, or 4); empty uses config.json looped_qwen.num_passes",
         },
         .{
             .name = "LOOPED_QWEN38_CD_OMEGA",

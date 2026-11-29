@@ -21,7 +21,8 @@ Check how much memory your Mac or GPU has:
 
 | Your Computer | Memory Needed | What the Installer Picks Automatically |
 |---|---|---|
-| **Apple Silicon Mac (`24 GB – 32 GB` RAM)** *(M2/M3/M4/M5 Pro or Max)* | `~16 GB` | **4-bit** (`ddalcu/Qwen3.8-27B-MLX-Serve-4bit`) |
+| **Apple Silicon Mac (`24 GB` RAM)** *(M2/M3/M4 Pro or Mini)* | `~15 GB` | **4-bit** + auto `16k` context (`8-bit` KV, `--no-mtp` to save `1.3 GB` for KV/prefix cache) |
+| **Apple Silicon Mac (`32 GB` RAM)** *(M1/M2/M3/M4 Max)* | `~16.5 GB` | **4-bit** (`ddalcu/Qwen3.8-27B-MLX-Serve-4bit`) + BF16 MTP speculative |
 | **Apple Silicon Mac (`36 GB` RAM)** *(M3/M4 Pro or Max)* | `~23 GB` | **6-bit** (`ddalcu/Qwen3.8-27B-MLX-Serve-6bit`) |
 | **Apple Silicon Mac (`48 GB+` RAM)** *(Max / Ultra / Studio)* | `~30 GB` | **8-bit** (`ddalcu/Qwen3.8-27B-MLX-Serve-8bit`) |
 | **Linux / Windows PC (`1× 48 GB` GPU or `2× 24 GB` RTX 3090/4090)** | `~30 GB` VRAM | **FP8** (`Qwen/Qwen3.8-27B-FP8`) |
