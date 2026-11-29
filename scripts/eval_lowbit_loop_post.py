@@ -1,14 +1,18 @@
-"""Follow-up Low-Bit Quantization & Bonsai Loop Benchmark + Apple Silicon Memory/Speed Matrix.
+"""Complete Low-Bit Quantization & Bonsai Non-Looped vs. Looped + Memory/Speed Matrix.
 
-Completes the full publishable matrix on top of `eval_hard18_and_bonsai.py`:
-  1. Evaluates `uniform_4bit_T1_stock` (4-bit Non-Looped T=1) on the exact same Hard-18 set
-     so both `4-bit` (15.2 GB) and `1.76-bit Ternary Bonsai 2.5 27B` (5.93 GB) have exact,
-     same-hardware M2 Non-Looped vs. Looped accuracy + token-count comparisons.
-  2. Measures exact Apple Silicon Unified Memory (`ri_phys_footprint` & `ri_lifetime_max_phys_footprint`
-     via `libSystem.proc_pid_rusage` RUSAGE_INFO_V4, capturing Metal IOGPU wired buffers),
-     ~1.5k-token prefill tok/s, direct decode tok/s, <think> decode tok/s, and MTP draft acceptance
-     across 8-bit, Mixed 4/6/8+Gauge, 4-bit (T=1/2/3, MTP on & --no-mtp), and Bonsai 2.5 27B
-     (T=1/2/3, MTP on & --no-mtp).
+Designed to auto-wait for `eval_hard18_and_bonsai.py` if it is currently running on the host,
+then execute unattended with per-item JSONL resume to populate EVERY cell of the comparison:
+  1. 14-point Apple Silicon Unified Memory (`ri_phys_footprint` & `ri_lifetime_max_phys_footprint`
+     via `libSystem.proc_pid_rusage`, capturing Metal wired GPU buffers) + Prefill/Decode Speed
+     matrix across `8-bit`, `4-bit`, `Mixed 4/6/8`, and `1.76-bit Ternary Bonsai 2.5 27B`
+     (`T=1`, `T=2`, `T=3+LoopCD`, both with MTP and `--no-mtp`).
+  2. Full Hard-18 `<think>` evaluations (accuracy, mean tokens, single-stream sec/question,
+     3-worker wall sec/question, and total wall minutes) on the exact same M2 hardware for:
+       * `uniform_4bit_T1_stock`  (15.2 GB 4-bit Non-Looped T=1)
+       * `ref_8bit_T1_stock`      (29.0 GB 8-bit Non-Looped T=1 — higher-memory baseline)
+       * `uniform_4bit_T2_looped` (15.2 GB 4-bit Looped T=2 — speed + accuracy sweet spot)
+       * `ref_8bit_T3_loopcd`     (29.0 GB 8-bit Looped T=3 + LoopCD=0.15)
+  3. Prints a unified apples-to-apples scoreboard across all 8 Non-Looped vs. Looped arms.
 """
 from __future__ import annotations
 
@@ -55,12 +59,9 @@ def pack_disk_gb(pack_dir: Path) -> float:
 
 
 def kv_and_gdn_budget(num_passes: int) -> dict[str, float]:
-    # 64-layer Qwen3.8 / Bonsai: prelude=24 (18 GDN, 6 Attn), core=16 (12 GDN, 4 Attn), coda=24 (18 GDN, 6 Attn)
     gdn_slots = 18 + 12 * num_passes + 18
     attn_slots = 6 + 4 * num_passes + 6
-    # GDN slot: 48 * 128 * 128 * 2B = 1.5 MB state (+ conv negligible)
     gdn_fixed_mb = round(gdn_slots * 1.5, 1)
-    # Full-attn KV per token: 4 kv_heads * 256 dim * 2 (K+V) * 2B (BF16) = 4096 B = 4 KB/slot/tok
     kv_bf16_mb_per_1k = round(attn_slots * 4.0, 1)
     kv_q8_mb_per_1k = round(attn_slots * 2.1, 1)
     return {
@@ -82,6 +83,21 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     root = Path(args.root).resolve()
+
+    # Wait with zero CPU/GPU impact if Phase 2 (`eval_hard18_and_bonsai.py`) is still active
+    waited = False
+    while True:
+        r = subprocess.run(["pgrep", "-f", "eval_hard18_and_bonsai.py"], capture_output=True, text=True)
+        if r.returncode != 0:
+            break
+        if not waited:
+            print(f"[{time.strftime('%H:%M:%S')}] Waiting for eval_hard18_and_bonsai.py to finish...", flush=True)
+            waited = True
+        time.sleep(15.0)
+    if waited:
+        time.sleep(4.0)
+        print(f"[{time.strftime('%H:%M:%S')}] eval_hard18_and_bonsai.py finished — starting follow-up suite!", flush=True)
+
     os.chdir(root)
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
@@ -111,10 +127,15 @@ def main() -> None:
         ckpt = root / "runs/v31_recovery/ckpt_200.safetensors"
     mtp = root / "runs/v31_recovery/model-mtp-v3.safetensors"
 
-    # Build missing T=1 / T=2 / no-MTP packs for 4-bit, 8-bit, and Bonsai
-    u4_base = Path.home() / ".mlx-serve/models/ddalcu/Qwen3.8-27B-MLX-Serve-4bit"
-    if not u4_base.is_dir():
-        u4_base = root / "runs/mixed468_exp/pack_uniform_4bit"
+    u4_base = root / "runs/mixed468_exp/pack_uniform_4bit"
+    for cand in (
+        root / "models/Qwen3.8-27B-4bit",
+        Path.home() / ".mlx-serve/models/ddalcu/Qwen3.8-27B-MLX-Serve-4bit",
+        root / "runs/mixed468_exp/pack_uniform_4bit",
+    ):
+        if cand.is_dir():
+            u4_base = cand
+            break
     ref8_base = root / "models/Qwen3.8-27B-8bit"
     bonsai_base = root / "runs/bonsai_exp/Ternary-Bonsai-2.5-27B-mlx-2bit"
 
@@ -201,7 +222,6 @@ def main() -> None:
         )
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
 
-    # 1. Run Hard-18 on `uniform_4bit_T1_stock` (4-bit Non-Looped T=1) for exact same-hardware Non-Looped vs Looped!
     tok = AutoTokenizer.from_pretrained(str(root / "models/Qwen3.8-27B-8bit"), local_files_only=True)
 
     lcb_all = [json.loads(l) for l in (root / "data/public_benchmarks/test6.jsonl").read_text().splitlines() if l.strip()]
@@ -233,53 +253,7 @@ def main() -> None:
             return grade_gpqa(q["item"], raw_text)
         return grade_aime(q["item"], raw_text)
 
-    u4_t1_dir = out_dir / "uniform_4bit_T1_stock"
-    u4_t1_dir.mkdir(parents=True, exist_ok=True)
-    u4_t1_res = u4_t1_dir / "results_18q.json"
-    u4_t1_jsonl = u4_t1_dir / "items.jsonl"
-    if not u4_t1_res.is_file() and "u4_T1_mtp" in built_packs:
-        done_map: dict[int, dict] = {}
-        if u4_t1_jsonl.is_file():
-            for l in u4_t1_jsonl.read_text().splitlines():
-                if l.strip():
-                    r = json.loads(l)
-                    done_map[int(r["idx"])] = r
-        print(f"\n==================== [{time.strftime('%H:%M:%S')}] ARM: uniform_4bit_T1_stock (done={len(done_map)}/18) ====================", flush=True)
-        proc = start_srv(built_packs["u4_T1_mtp"], u4_t1_dir / "server.log", max_conc=args.workers)
-        try:
-            mid = json.loads(urllib.request.urlopen(f"{server_url}/v1/models").read())["data"][0]["id"]
-            todo = [(i, q) for i, q in enumerate(questions) if i not in done_map]
-
-            def _ev(iq):
-                idx, q = iq
-                pstr = tok.apply_chat_template([{"role": "user", "content": q["prompt"]}], tokenize=False, add_generation_prompt=True, enable_thinking=True, reasoning_effort="xhigh")
-                t0 = time.perf_counter()
-                resp = post_json("/v1/completions", {"model": mid, "prompt": pstr, "max_tokens": q["max_tokens"], "temperature": 0.0})
-                el = time.perf_counter() - t0
-                ch = resp["choices"][0]
-                ntoks = int((resp.get("usage") or {}).get("completion_tokens", 0))
-                ok = grade_q(q, ch.get("text", ""))
-                row = {"idx": idx, "qid": q["qid"], "suite": q["suite"], "passed": bool(ok), "tokens": ntoks, "finish": ch.get("finish_reason", ""), "seconds": round(el, 2)}
-                print(f"  [uniform_4bit_T1_stock] ({idx+1:2d}/18) {q['qid']:26s} -> {'PASS' if ok else 'FAIL'} ({ntoks:4d} tok, {el:5.1f}s)", flush=True)
-                return row
-
-            t_start = time.perf_counter()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
-                for fut in concurrent.futures.as_completed([ex.submit(_ev, x) for x in todo]):
-                    row = fut.result()
-                    done_map[int(row["idx"])] = row
-                    with u4_t1_jsonl.open("a") as fh:
-                        fh.write(json.dumps(row) + "\n")
-            items = [done_map[i] for i in sorted(done_map)]
-            wall = time.perf_counter() - t_start
-            mem = get_macos_memory_gb(proc.pid)
-            u4_t1_res.write_text(json.dumps({"memory": mem, "wall_sec": round(wall, 2), "items": items}, indent=2) + "\n")
-            print(f"  [uniform_4bit_T1_stock SUMMARY] {sum(r['passed'] for r in items)}/18 ({100*sum(r['passed'] for r in items)/18:.1f}%) | mean_tok={sum(r['tokens'] for r in items)/18:.0f}", flush=True)
-        finally:
-            proc.kill()
-            proc.wait()
-
-    # 2. Measure exact Speed & Unified-Memory Matrix across every quant x T x MTP setting
+    # ---------------- STEP 1: 14-Row Unified Memory & Prefill/Decode Speed Matrix ----------------
     long_code_ctx = ("# Reference module context\n" + "\n".join(
         f"def helper_fn_{k}(arr: list[int]) -> int:\n    return sum((v * {k + 3}) ^ {k} for v in arr)\n"
         for k in range(95)
@@ -328,6 +302,7 @@ def main() -> None:
             existing_rows[r["tag"]] = r
 
     results_list: list[dict] = []
+    print("\n================ STEP 1: UNIFIED MEMORY & SPEED MATRIX ================", flush=True)
     for label, tag, passes, has_mtp in matrix_order:
         if tag not in built_packs or not built_packs[tag].is_dir():
             continue
@@ -340,21 +315,17 @@ def main() -> None:
         proc = start_srv(pdir, log_f, max_conc=1, extra_args=extra)
         try:
             mid = json.loads(urllib.request.urlopen(f"{server_url}/v1/models").read())["data"][0]["id"]
-            # Warmup
             post_json("/v1/completions", {"model": mid, "prompt": "Hello", "max_tokens": 8, "temperature": 0.0})
             idle_mem = get_macos_memory_gb(proc.pid)
 
-            # ~1.5k-2k token prefill benchmark
             r_pre = post_json("/v1/completions", {"model": mid, "prompt": prefill_prompt, "max_tokens": 8, "temperature": 0.0})
             pre_toks = int(r_pre["usage"]["prompt_tokens"])
 
-            # Direct decode benchmark (320 tokens)
             t0 = time.perf_counter()
             r_dir = post_json("/v1/completions", {"model": mid, "prompt": direct_prompt, "max_tokens": 320, "temperature": 0.0})
             dt_dir = time.perf_counter() - t0
             dir_toks = int(r_dir["usage"]["completion_tokens"])
 
-            # <think> decode benchmark (320 tokens)
             t1 = time.perf_counter()
             r_thk = post_json("/v1/completions", {"model": mid, "prompt": think_prompt, "max_tokens": 320, "temperature": 0.0})
             dt_thk = time.perf_counter() - t1
@@ -385,6 +356,7 @@ def main() -> None:
                 **kv_and_gdn_budget(passes),
             }
             results_list.append(row)
+            existing_rows[tag] = row
             matrix_out_file.write_text(json.dumps(results_list, indent=2) + "\n")
             print(
                 f"  [MATRIX] {tag:14s} | disk={row['disk_weights_gb']:5.2f}G | "
@@ -397,14 +369,164 @@ def main() -> None:
             proc.kill()
             proc.wait()
 
-    print("\n================ COMPLETE SPEED & UNIFIED MEMORY MATRIX ================", flush=True)
-    for r in results_list:
+    # ---------------- STEP 2: Full Hard-18 Non-Looped vs. Looped Arms ----------------
+    def run_hard18_arm(arm_name: str, pack_tag: str) -> None:
+        if pack_tag not in built_packs or not built_packs[pack_tag].is_dir():
+            return
+        arm_dir = out_dir / arm_name
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        res_f = arm_dir / "results_18q.json"
+        jsonl_f = arm_dir / "items.jsonl"
+        if res_f.is_file():
+            c = json.loads(res_f.read_text())
+            if len(c.get("items", [])) == len(questions):
+                print(f"\n[resume] {arm_name} already completed ({sum(r['passed'] for r in c['items'])}/18).", flush=True)
+                return
+
+        done_map: dict[int, dict] = {}
+        prev_sec = 0.0
+        if jsonl_f.is_file():
+            for l in jsonl_f.read_text().splitlines():
+                if l.strip():
+                    r = json.loads(l)
+                    done_map[int(r["idx"])] = r
+                    prev_sec += float(r.get("seconds", 0.0))
+
+        print(f"\n==================== [{time.strftime('%H:%M:%S')}] ARM: {arm_name} (done={len(done_map)}/18) ====================", flush=True)
+        proc = start_srv(built_packs[pack_tag], arm_dir / "server.log", max_conc=args.workers)
+        try:
+            mid = json.loads(urllib.request.urlopen(f"{server_url}/v1/models").read())["data"][0]["id"]
+            # Single-stream <think> speed probe before 3-worker batch
+            t_sp = time.perf_counter()
+            r_sp = post_json("/v1/completions", {"model": mid, "prompt": think_prompt, "max_tokens": 256, "temperature": 0.0})
+            sp_tps = round(int(r_sp["usage"]["completion_tokens"]) / max(1e-6, time.perf_counter() - t_sp), 2)
+            todo = [(i, q) for i, q in enumerate(questions) if i not in done_map]
+
+            def _ev(iq):
+                idx, q = iq
+                pstr = tok.apply_chat_template(
+                    [{"role": "user", "content": q["prompt"]}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=True,
+                    reasoning_effort="xhigh",
+                )
+                t0 = time.perf_counter()
+                resp = post_json("/v1/completions", {"model": mid, "prompt": pstr, "max_tokens": q["max_tokens"], "temperature": 0.0})
+                el = time.perf_counter() - t0
+                ch = resp["choices"][0]
+                ntoks = int((resp.get("usage") or {}).get("completion_tokens", 0))
+                ok = grade_q(q, ch.get("text", ""))
+                row = {
+                    "idx": idx,
+                    "qid": q["qid"],
+                    "suite": q["suite"],
+                    "passed": bool(ok),
+                    "tokens": ntoks,
+                    "finish": ch.get("finish_reason", ""),
+                    "seconds": round(el, 2),
+                }
+                print(
+                    f"  [{arm_name}] ({idx+1:2d}/18) {q['qid']:26s} -> {'PASS' if ok else 'FAIL'} "
+                    f"({ntoks:4d} tok, {el:5.1f}s, finish={row['finish']})",
+                    flush=True,
+                )
+                return row
+
+            t_start = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
+                for fut in concurrent.futures.as_completed([ex.submit(_ev, x) for x in todo]):
+                    row = fut.result()
+                    done_map[int(row["idx"])] = row
+                    with jsonl_f.open("a") as fh:
+                        fh.write(json.dumps(row) + "\n")
+
+            items = [done_map[i] for i in sorted(done_map)]
+            wall = (time.perf_counter() - t_start) + (prev_sec / max(1, args.workers) if prev_sec and todo else 0.0)
+            mem = get_macos_memory_gb(proc.pid)
+            tot_pass = sum(r["passed"] for r in items)
+            tot_tok = sum(r["tokens"] for r in items)
+            payload = {
+                "speed": {"single_stream_tok_per_s": sp_tps, **mem},
+                "memory": mem,
+                "wall_sec": round(wall, 2),
+                "items": items,
+            }
+            res_f.write_text(json.dumps(payload, indent=2) + "\n")
+            print(
+                f"  [{arm_name} SUMMARY] {tot_pass}/18 ({100*tot_pass/18:.1f}%) | "
+                f"mean_tok={tot_tok/18:.0f} | 1stream={sp_tps:.2f} t/s | "
+                f"mean_1stream_s={tot_tok/18/max(1e-6, sp_tps):.1f}s | wall={wall/60:.1f}m | "
+                f"peak_phys={mem['peak_phys_footprint_gb']:.2f}G",
+                flush=True,
+            )
+        finally:
+            proc.kill()
+            proc.wait()
+
+    for arm_name, pack_tag in (
+        ("uniform_4bit_T1_stock", "u4_T1_mtp"),
+        ("ref_8bit_T1_stock", "r8_T1_mtp"),
+        ("uniform_4bit_T2_looped", "u4_T2_mtp"),
+        ("ref_8bit_T3_loopcd", "r8_T3_mtp"),
+    ):
+        run_hard18_arm(arm_name, pack_tag)
+
+    # ---------------- STEP 3: Unified Apples-to-Apples Scoreboard ----------------
+    scoreboard_arms = [
+        ("8-bit Non-Looped (T=1)", "ref_8bit_T1_stock", "r8_T1_mtp", None),
+        ("8-bit Looped (T=3+CD)", "ref_8bit_T3_loopcd", "r8_T3_mtp", None),
+        ("Mixed 4/6/8+Gauge Looped (T=3+CD)", "mixed468_gauged", "mx_T3_mtp", None),
+        ("4-bit Non-Looped (T=1)", "uniform_4bit_T1_stock", "u4_T1_mtp", "u4_T1_nomtp"),
+        ("4-bit Looped (T=2)", "uniform_4bit_T2_looped", "u4_T2_mtp", None),
+        ("4-bit Looped (T=3+CD)", "uniform_4bit", "u4_T3_mtp", "u4_T3_nomtp"),
+        ("Bonsai 1.76-bit Non-Looped (T=1)", "bonsai_T1_stock", "b2_T1_mtp", "b2_T1_nomtp"),
+        ("Bonsai 1.76-bit Looped (T=2)", "bonsai_T2_looped", "b2_T2_mtp", "b2_T2_nomtp"),
+        ("Bonsai 1.76-bit Looped (T=3+CD)", "bonsai_T3_loopcd", "b2_T3_mtp", "b2_T3_nomtp"),
+    ]
+    final_rows: list[dict] = []
+    print("\n================ MASTER NON-LOOPED vs LOOPED SCOREBOARD (M2 MACBOOK) ================", flush=True)
+    for title, arm_dir_name, mtag, nomtp_tag in scoreboard_arms:
+        rf = out_dir / arm_dir_name / "results_18q.json"
+        if not rf.is_file():
+            continue
+        d = json.loads(rf.read_text())
+        items = d.get("items", [])
+        if len(items) != 18:
+            continue
+        mrow = existing_rows.get(mtag, {})
+        nrow = existing_rows.get(nomtp_tag, {}) if nomtp_tag else {}
+        passes_n = sum(1 for x in items if x["passed"])
+        mean_tok = sum(x["tokens"] for x in items) / 18.0
+        mean_3w_sec = sum(float(x.get("seconds", 0.0)) for x in items) / 18.0
+        wall_min = float(d.get("wall_sec", 0.0)) / 60.0
+        tps_1s = float(mrow.get("think_decode_tok_per_s") or (d.get("speed") or {}).get("single_stream_tok_per_s") or 0.0)
+        est_1s_sec = mean_tok / tps_1s if tps_1s > 0 else 0.0
+        peak_gb = float(mrow.get("peak_phys_gb") or (d.get("memory") or {}).get("peak_phys_footprint_gb") or 0.0)
+        nomtp_gb = float(nrow.get("peak_phys_gb") or 0.0)
+        entry = {
+            "title": title,
+            "arm": arm_dir_name,
+            "score": f"{passes_n}/18",
+            "pct": round(100.0 * passes_n / 18.0, 1),
+            "mean_tokens": round(mean_tok, 0),
+            "think_1stream_tok_s": round(tps_1s, 2),
+            "est_1stream_sec_per_q": round(est_1s_sec, 1),
+            "mean_3worker_sec_per_q": round(mean_3w_sec, 1),
+            "total_3worker_wall_min": round(wall_min, 1),
+            "peak_unified_ram_mtp_gb": round(peak_gb, 2),
+            "peak_unified_ram_nomtp_gb": round(nomtp_gb, 2) if nomtp_gb else None,
+        }
+        final_rows.append(entry)
         print(
-            f"  {r['quant_tier']:32s} | T={r['num_passes']} | MTP={'ON ' if r['mtp_enabled'] else 'OFF'} | "
-            f"Peak Unified RAM={r['peak_phys_gb']:5.2f} GB | KV(q8)={r['kv_q8_mb_per_1k_tok']:4.1f} MB/1k | "
-            f"Prefill={r['prefill_tok_per_s']:5.1f} t/s | Decode={r['direct_decode_tok_per_s']:5.2f} t/s",
+            f"  {title:34s} | RAM={peak_gb:5.2f}G"
+            + (f" ({nomtp_gb:5.2f}G no-MTP)" if nomtp_gb else "                 ")
+            + f" | Score={passes_n:2d}/18 ({entry['pct']:4.1f}%) | "
+            f"MeanTok={mean_tok:5.0f} | {tps_1s:5.2f} t/s | "
+            f"1-stream={est_1s_sec:5.1f}s/q | 3w-wall={wall_min:4.1f}m",
             flush=True,
         )
+    (out_dir / "master_scoreboard.json").write_text(json.dumps(final_rows, indent=2) + "\n")
 
 
 if __name__ == "__main__":
