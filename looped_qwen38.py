@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -292,9 +292,11 @@ class LoopConfig:
     deep_supervision: bool = True
     grad_checkpoint: bool = True
     max_passes: int = 8
+    t_max: Optional[int] = None
     loop_cd_omega: float = 0.0
     loop_cd_ref: str = "prev"        # "prev" (m_{T-2}) | "first" (m_0)
     loop_cd_rms_match: bool = True
+    loop_cd_thinking: bool = True
 
     def __post_init__(self):
         if self.core_start <= 0 or self.core_start >= self.core_end:
@@ -310,20 +312,31 @@ class LoopConfig:
         if self.max_passes < 2:
             raise ValueError("max_passes must be >= 2")
 
+    @property
+    def max_trained_slot(self) -> Optional[int]:
+        return max(0, int(self.t_max) - 2) if (self.t_max is not None and int(self.t_max) >= 2) else None
 
     @classmethod
     def from_metadata(cls, meta: dict, **overrides) -> "LoopConfig":
         """Build ``LoopConfig`` from a ``ckpt_*.json`` dict, preserving exact
         v1 Gate 3/4 layout when ``"version"`` is absent.
         """
-        lc = dict(meta.get("loop_config", meta))
+        raw_lc = meta.get("loop_config")
+        lc = dict(raw_lc) if isinstance(raw_lc, dict) else dict(meta)
         if meta.get("version", 1) < 2:
             lc.setdefault("lora_targets", "out_only")
             lc.setdefault("per_pass_conditioning", False)
             lc.setdefault("lora_alpha", 0.0)  # v1 used unscaled LoRA (scale = 1.0)
             lc.setdefault("fp32_lora_eval", True)
+        raw_tmax = lc.pop("T_max", None)
+        if raw_tmax is None and "T_max" in meta:
+            raw_tmax = meta["T_max"]
+        if raw_tmax is not None and lc.get("t_max") is None:
+            lc["t_max"] = int(raw_tmax)
         lc.update(overrides)
-        return cls(**lc)
+        valid_fields = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in lc.items() if k in valid_fields}
+        return cls(**filtered)
 
 
 class LoRALinear(nn.Module):
@@ -363,15 +376,23 @@ class LoRALinear(nn.Module):
         self._active = True
         self._p_idx: Optional[int] = None
         self._rem_idx: Optional[int] = None
+        self._max_slot: Optional[int] = None
 
     def set_active(self, active: bool):
         self._active = active
 
+    def _clamp_slot(self, idx: int) -> int:
+        cap = int(self.pass_delta.shape[0]) - 1
+        if self._max_slot is not None:
+            cap = min(cap, max(0, int(self._max_slot)))
+        return max(0, min(int(idx), cap))
+
     def set_pass_context(
-        self, p_idx: Optional[int] = None, rem_idx: Optional[int] = None
+        self, p_idx: Optional[int] = None, rem_idx: Optional[int] = None, max_slot: Optional[int] = None
     ):
         self._p_idx = int(p_idx) if p_idx is not None else None
         self._rem_idx = int(rem_idx) if rem_idx is not None else None
+        self._max_slot = int(max_slot) if max_slot is not None else None
 
     def __call__(self, x: mx.array) -> mx.array:
         y = self.base(x)
@@ -381,7 +402,9 @@ class LoRALinear(nn.Module):
         if self.training or self.fp32_eval:
             h = x.astype(mx.float32) @ self.lora_a.T
             if self.has_pass_gates and self._p_idx is not None and self._rem_idx is not None:
-                gate = 1.0 + self.pass_delta[self._p_idx] + self.rem_delta[self._rem_idx]
+                pi = self._clamp_slot(self._p_idx)
+                ri = self._clamp_slot(self._rem_idx)
+                gate = 1.0 + self.pass_delta[pi] + self.rem_delta[ri]
                 h = h * gate
             delta = h @ self.lora_b.T
             if self.scale != 1.0:
@@ -392,8 +415,10 @@ class LoRALinear(nn.Module):
         dt = x.dtype
         h = x @ self.lora_a.astype(dt).T
         if self.has_pass_gates and self._p_idx is not None and self._rem_idx is not None:
+            pi = self._clamp_slot(self._p_idx)
+            ri = self._clamp_slot(self._rem_idx)
             gate = (
-                1.0 + self.pass_delta[self._p_idx] + self.rem_delta[self._rem_idx]
+                1.0 + self.pass_delta[pi] + self.rem_delta[ri]
             ).astype(dt)
             h = h * gate
         delta = h @ (self.lora_b * self.scale).astype(dt).T
@@ -438,6 +463,7 @@ class WorkspaceEntry(nn.Module):
         s_prev: mx.array,
         p_idx: Optional[int] = None,
         rem_idx: Optional[int] = None,
+        max_slot: Optional[int] = None,
     ) -> mx.array:
         af = anchor.astype(mx.float32)
         sf = s_prev.astype(mx.float32)
@@ -451,7 +477,11 @@ class WorkspaceEntry(nn.Module):
         gs = self.g_state_base
         gm = self.g_mix_base
         if self.has_pass_gates and p_idx is not None and rem_idx is not None:
-            pi, ri = int(p_idx), int(rem_idx)
+            cap = int(self.g_state_pass.shape[0]) - 1
+            if max_slot is not None:
+                cap = min(cap, max(0, int(max_slot)))
+            pi = max(0, min(int(p_idx), cap))
+            ri = max(0, min(int(rem_idx), cap))
             gs = gs + self.g_state_pass[pi] + self.g_state_rem[ri]
             gm = gm + self.g_mix_pass[pi] + self.g_mix_rem[ri]
 
@@ -492,6 +522,7 @@ class CrossPassMixer(nn.Module):
         m_prev: mx.array,
         p_idx: Optional[int] = None,
         rem_idx: Optional[int] = None,
+        max_slot: Optional[int] = None,
     ) -> mx.array:
         u = self.norm(m_prev.astype(mx.float32))
         delta = (u @ self.mix_a.T) @ self.mix_b.T
@@ -499,7 +530,11 @@ class CrossPassMixer(nn.Module):
         g = self.gamma
         dk = self.delta_kappa
         if self.has_pass_gates and p_idx is not None and rem_idx is not None:
-            pi, ri = int(p_idx), int(rem_idx)
+            cap = int(self.gamma_pass.shape[0]) - 1
+            if max_slot is not None:
+                cap = min(cap, max(0, int(max_slot)))
+            pi = max(0, min(int(p_idx), cap))
+            ri = max(0, min(int(rem_idx), cap))
             g = g + self.gamma_pass[pi] + self.gamma_rem[ri]
             dk = dk + self.dkappa_pass[pi] + self.dkappa_rem[ri]
         out = xf + dk * xf + g * delta
@@ -536,10 +571,10 @@ class CoreStep(nn.Module):
         self._loras = loras
 
     def bind_pass_context(
-        self, p_idx: Optional[int], rem_idx: Optional[int]
+        self, p_idx: Optional[int], rem_idx: Optional[int], max_slot: Optional[int] = None
     ):
         for lora in self._loras:
-            lora.set_pass_context(p_idx, rem_idx)
+            lora.set_pass_context(p_idx, rem_idx, max_slot=max_slot)
 
     def __call__(
         self,
@@ -550,12 +585,13 @@ class CoreStep(nn.Module):
         fa_mask=None,
         ssm_mask=None,
         cache=None,
+        max_slot: Optional[int] = None,
     ):
         # Re-bind inside __call__ so checkpoint recomputation in backward always
         # restores the exact (p_idx, rem_idx) integers of the pass being recomputed.
-        self.bind_pass_context(p_idx, rem_idx)
+        self.bind_pass_context(p_idx, rem_idx, max_slot=max_slot)
         mask = ssm_mask if self.layer.is_linear else fa_mask
-        mixed = self.mixer(x, m_prev, p_idx, rem_idx)
+        mixed = self.mixer(x, m_prev, p_idx, rem_idx, max_slot=max_slot)
         return self.layer(mixed, mask=mask, cache=cache)
 
 
@@ -1061,13 +1097,14 @@ class LoopedQwen38(nn.Module):
         captured: Optional[Dict[int, mx.array]] = None,
     ) -> mx.array:
         cfg = self.cfg
+        max_slot = cfg.max_trained_slot
         if cfg.mode == "gated_workspace":
             if ablate:
                 x = anchor
             elif ckpt and self.workspace_entry is not None:
-                x = checkpoint_module(self.workspace_entry)(anchor, m_prev, p_idx, rem_idx)
+                x = checkpoint_module(self.workspace_entry)(anchor, m_prev, p_idx, rem_idx, max_slot)
             else:
-                x = self.workspace_entry(anchor, m_prev, p_idx, rem_idx)
+                x = self.workspace_entry(anchor, m_prev, p_idx, rem_idx, max_slot=max_slot)
         elif cfg.mode == "anchor_reset":
             x = anchor
         else:  # residual_refine
@@ -1081,10 +1118,10 @@ class LoopedQwen38(nn.Module):
                 out = step.layer(out, mask=mask, cache=step_cache)
             elif ckpt:
                 out = checkpoint_module(step)(
-                    out, m_prev, p_idx, rem_idx, fa_mask, ssm_mask, step_cache
+                    out, m_prev, p_idx, rem_idx, fa_mask, ssm_mask, step_cache, max_slot
                 )
             else:
-                out = step(out, m_prev, p_idx, rem_idx, fa_mask, ssm_mask, step_cache)
+                out = step(out, m_prev, p_idx, rem_idx, fa_mask, ssm_mask, step_cache, max_slot=max_slot)
 
             lid = cfg.core_start + i
             if capture_set is not None and lid in capture_set and captured is not None:
@@ -1092,7 +1129,11 @@ class LoopedQwen38(nn.Module):
                 captured[lid] = bridge(out) if bridge is not None else out
 
         if cfg.mode == "residual_refine" and not ablate:
-            g = self.residual_gates[p - 1]
+            rg_idx = p - 1
+            if max_slot is not None:
+                rg_idx = min(rg_idx, max(0, int(max_slot)))
+            rg_idx = max(0, min(rg_idx, len(self.residual_gates) - 1))
+            g = self.residual_gates[rg_idx]
             xf = m_prev.astype(mx.float32)
             out = (xf + g * (out.astype(mx.float32) - xf)).astype(out.dtype)
         return out
@@ -1254,10 +1295,13 @@ class LoopedQwen38(nn.Module):
             captured=captured if capture_layers is not None else None,
         )
 
-    def _apply_loop_cd(self, core_outs: List[mx.array]) -> mx.array:
+    def _apply_loop_cd(
+        self, core_outs: List[mx.array], *, thinking: Optional[bool] = None
+    ) -> mx.array:
         """Optional inference-time LoopCD-Hidden (arXiv:2610.02185) before Coda L40..63."""
         final = core_outs[-1]
-        if self.training or len(core_outs) < 2 or self.cfg.loop_cd_omega == 0.0:
+        is_thinking = self.cfg.loop_cd_thinking if thinking is None else bool(thinking)
+        if self.training or not is_thinking or len(core_outs) < 2 or self.cfg.loop_cd_omega == 0.0:
             return final
         ref = core_outs[0] if self.cfg.loop_cd_ref == "first" else core_outs[-2]
         mf = final.astype(mx.float32)
@@ -1431,7 +1475,11 @@ class LoopedQwen38(nn.Module):
             tgt = current[k]
             if v.shape == tgt.shape:
                 filtered.append((k, v))
-            elif not strict and v.ndim == 2 and tgt.ndim == 2:
+            elif strict:
+                raise ValueError(
+                    f"adapter shape mismatch for {k!r}: ckpt={tuple(v.shape)} model={tuple(tgt.shape)}"
+                )
+            elif v.ndim == 2 and tgt.ndim == 2:
                 # Warm-start rank expansion (e.g. v1 mixer_rank=64 -> v2 mixer_rank=128)
                 if v.shape[0] <= tgt.shape[0] and v.shape[1] <= tgt.shape[1]:
                     padded = mx.zeros(tgt.shape, dtype=tgt.dtype)

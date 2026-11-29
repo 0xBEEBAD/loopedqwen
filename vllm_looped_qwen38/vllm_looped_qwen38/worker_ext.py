@@ -6,6 +6,8 @@ artifacts remain 100% valid across swaps without engine restarts.
 """
 from __future__ import annotations
 
+import math
+
 
 class LoopedWorkerExtension:
     """Mixin attached to vLLM GPUWorker via `worker_extension_cls`."""
@@ -25,5 +27,13 @@ class LoopedWorkerExtension:
         return lm.reload_loop_adapters(ckpt_path)
 
     def set_loop_cd_omega(self, omega: float) -> float:
+        val = float(omega)
+        if not math.isfinite(val):
+            raise ValueError(f"omega must be finite, got {omega!r}")
         lm = self._unwrap_causal_lm()
-        return lm.set_loop_cd_omega(float(omega))
+        return lm.set_loop_cd_omega(val)
+
+    def set_loop_cd_thinking(self, thinking: bool) -> bool:
+        """Engine-wide global toggle gating `LoopCD-Hidden` for homogeneous thinking vs direct batches."""
+        lm = self._unwrap_causal_lm()
+        return lm.set_loop_cd_thinking(bool(thinking))

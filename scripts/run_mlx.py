@@ -73,6 +73,8 @@ def main() -> None:
         help="User prompt to run",
     )
     args = ap.parse_args()
+    if not (1 <= int(args.passes) <= 8):
+        ap.error(f"--passes must be in 1..8, got {args.passes}")
 
     import mlx.core as mx
     from huggingface_hub import hf_hub_download
@@ -83,26 +85,41 @@ def main() -> None:
     from speculative import attach_mtp, mtp_speculative_stream
 
     ckpt_path, meta_path = _resolve_adapter(args.checkpoint, args.variant, args.adapter_repo)
-    lc_dict: dict = {}
-    if meta_path and meta_path.is_file():
-        raw = json.loads(meta_path.read_text())
-        lc_dict = dict(raw.get("loop_config", raw))
-
-    omega = float(args.omega) if args.omega is not None else (0.15 if args.passes >= 3 else 0.0)
-    cfg = LoopConfig(
-        core_start=int(lc_dict.get("core_start", 24)),
-        core_end=int(lc_dict.get("core_end", 40)),
-        num_passes=int(args.passes),
-        max_passes=max(4, int(args.passes)),
-        mode=str(lc_dict.get("mode", "gated_workspace")),
-        mixer_rank=int(lc_dict.get("mixer_rank", 128)),
-        entry_rank=int(lc_dict.get("entry_rank", lc_dict.get("mixer_rank", 128))),
-        lora_rank=int(lc_dict.get("lora_rank", 16)),
-        lora_alpha=float(lc_dict.get("lora_alpha", 32.0)),
-        coda_lora_rank=int(lc_dict.get("coda_lora_rank", 16)),
-        coda_lora_layers=int(lc_dict.get("coda_lora_layers", 12)),
-        loop_cd_omega=omega,
+    raw = json.loads(meta_path.read_text()) if (meta_path and meta_path.is_file()) else None
+    lc_meta = raw.get("loop_config", raw) if isinstance(raw, dict) else {}
+    has_meta_omega = isinstance(raw, dict) and (
+        "loop_cd_omega" in raw or (isinstance(lc_meta, dict) and "loop_cd_omega" in lc_meta)
     )
+    if args.no_thinking:
+        omega = float(args.omega) if args.omega is not None else 0.0
+        effective_omega = 0.0
+    elif args.omega is not None:
+        omega = float(args.omega)
+        effective_omega = omega
+    elif has_meta_omega:
+        raw_omega = raw.get("loop_cd_omega")
+        if raw_omega is None and isinstance(lc_meta, dict):
+            raw_omega = lc_meta.get("loop_cd_omega")
+        omega = float(raw_omega)
+        effective_omega = omega
+    else:
+        omega = 0.15 if int(args.passes) >= 3 else 0.0
+        effective_omega = omega
+
+    if raw is not None:
+        cfg = LoopConfig.from_metadata(
+            raw,
+            num_passes=int(args.passes),
+            loop_cd_omega=omega,
+            loop_cd_thinking=not bool(args.no_thinking),
+        )
+    else:
+        cfg = LoopConfig(
+            num_passes=int(args.passes),
+            max_passes=max(8, int(args.passes)),
+            loop_cd_omega=omega,
+            loop_cd_thinking=not bool(args.no_thinking),
+        )
 
     model_spec = args.model
     if model_spec == "auto":
@@ -143,7 +160,7 @@ def main() -> None:
     sampler = make_sampler(temp=float(args.temp)) if args.temp > 0 else None
 
     print(
-        f"\nGenerating (T={args.passes}, LoopCD omega={omega}, MTP={'on' if use_mtp else 'off'})...\n"
+        f"\nGenerating (T={args.passes}, LoopCD omega={effective_omega}, thinking={not args.no_thinking}, MTP={'on' if use_mtp else 'off'})...\n"
         + "-" * 72
     )
     t0 = time.perf_counter()

@@ -47,9 +47,9 @@ Once running (`http://127.0.0.1:11234` on Mac, or `http://<gpu-ip>:8000` on NVID
   - **API Key:** `local`
   - **Model:** `Looped-Qwen3.8-27B` *(Mac)* or `Qwen/Qwen3.8-27B` *(CUDA)*
 
-### 3. Run on a PC or Cloud GPU (`RunPod` / `Vast.ai` / `Lambda` — `48 GB+` or `2×24 GB` NVIDIA GPU)
+### 3. Run on a PC or Cloud GPU (`RunPod` / `Vast.ai` / `Lambda` — `48 GB+` NVIDIA GPU)
 
-Open a terminal on your Linux GPU machine or cloud pod and paste **one line** (automatically picks `FP8` on `48 GB` / `2×24 GB` GPUs or `BF16` on `80 GB+` GPUs):
+Open a terminal on your Linux GPU machine or cloud pod and paste **one line** (automatically picks `FP8` on `48 GB` GPUs or `BF16` on `80 GB+` GPUs, `TP=1`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash
@@ -67,7 +67,7 @@ See **[`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** for full hardware sizing (`24
 # One-line isolated venv installer:
 curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash -s -- --python
 
-# Or from a local clone (reuses ~/.mlx-serve/models or HF cache automatically):
+# Or from a local clone (reuses "$HOME/.mlx-serve/models" or HF cache automatically):
 pip install -r requirements.txt
 python3 scripts/run_mlx.py --prompt "Find all positive integers n such that n^2 + 19n + 89 is a perfect square."
 ```
@@ -79,7 +79,7 @@ python3 scripts/run_mlx.py --prompt "Find all positive integers n such that n^2 
 ```bash
 pip install "git+https://github.com/jasontitus/loopedqwen.git#subdirectory=vllm_looped_qwen38"
 
-# 80 GB+ GPU (BF16) — swap to Qwen/Qwen3.8-27B-FP8 on 48 GB GPUs (add --tensor-parallel-size 2 on 2x24 GB):
+# 80 GB+ GPU (BF16) — swap to Qwen/Qwen3.8-27B-FP8 on 48 GB GPUs (currently requires TP=1):
 vllm serve Qwen/Qwen3.8-27B \
   --hf-overrides '{"architectures":["LoopedQwen3_5ForCausalLM"]}' \
   --dtype bfloat16 \
@@ -91,7 +91,7 @@ Docker:
 ```bash
 docker build -f docker/vllm_looped/Dockerfile -t looped-qwen38-vllm .
 docker run --gpus all --ipc=host -p 8000:8000 \
-  -v ~/.cache/huggingface:/workspace/.cache/huggingface \
+  -v "$HOME/.cache/huggingface:/workspace/.cache/huggingface" \
   looped-qwen38-vllm
 ```
 

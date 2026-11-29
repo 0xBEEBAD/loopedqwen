@@ -3,7 +3,7 @@
 # Looped Qwen3.8-27B — One-Command NVIDIA CUDA (`vLLM`) Installer & Launcher
 # ==============================================================================
 # Auto-detects NVIDIA GPU count & VRAM (choosing BF16 on >=72 GB VRAM or FP8 on
-# 40-64 GB / multi-24 GB GPUs + automatic tensor parallelism), installs `vllm`
+# >=48 GB GPUs with TP=1), installs `vllm`
 # (if missing) and the zero-fork `vllm-looped-qwen38` plugin, pre-caches the
 # 240 MB `v3.1` adapter from HuggingFace, writes `~/.local/bin/looped-qwen-cuda`,
 # and launches `vllm serve` with `T=3 + LoopCD-Hidden (omega=0.15)`.
@@ -33,13 +33,13 @@ Usage: install_cuda.sh [options]
 
 Options:
   --bf16                 Force BF16 base model (Qwen/Qwen3.8-27B, recommended >=75 GB VRAM)
-  --fp8                  Force FP8 base model (Qwen/Qwen3.8-27B-FP8, fits 48 GB GPU or 2x24 GB)
+  --fp8                  Force FP8 base model (Qwen/Qwen3.8-27B-FP8, fits >=48 GB GPU, TP=1)
   --model <repo|dir>     Explicit HuggingFace model ID or local checkpoint directory
   --variant <v3.1|v3>    Looped adapter checkpoint variant (default: v3.1)
-  --passes <1|2|3|4>     Recurrent core passes T (default: 3)
+  --passes <1..8>        Recurrent core passes T (default: 3)
   --omega <float>        LoopCD-Hidden extrapolation weight (default: 0.15 for T>=3, 0.0 for T<3)
-  --tp <n>               Tensor parallel size (default: auto-detected from GPU count/VRAM)
-  --max-model-len <n>    Maximum context length (default: 81920; auto-adjusted to 65536 ontight VRAM)
+  --tp <n>               Tensor parallel size (currently requires 1; default: 1)
+  --max-model-len <n>    Maximum context length (default: 81920; auto-adjusted to 65536 on tight VRAM)
   --port <n>             vLLM OpenAI server port (default: 8000)
   --host <ip>            vLLM bind address (default: 0.0.0.0)
   --no-start             Install plugin, pre-cache adapter, and write launcher without starting server
@@ -49,18 +49,25 @@ Options:
 EOF
 }
 
+need_arg() {
+  if (( $1 < 2 )); then
+    echo "ERROR: $2 requires a value." >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bf16) MODEL_CHOICE="bf16"; shift ;;
     --fp8) MODEL_CHOICE="fp8"; shift ;;
-    --model) MODEL_CHOICE="$2"; shift 2 ;;
-    --variant) VARIANT="$2"; shift 2 ;;
-    --passes) NUM_PASSES="$2"; shift 2 ;;
-    --omega) CD_OMEGA="$2"; shift 2 ;;
-    --tp) TP_SIZE="$2"; shift 2 ;;
-    --max-model-len) MAX_MODEL_LEN="$2"; shift 2 ;;
-    --port) PORT="$2"; shift 2 ;;
-    --host) HOST="$2"; shift 2 ;;
+    --model) need_arg "$#" "$1"; MODEL_CHOICE="$2"; shift 2 ;;
+    --variant) need_arg "$#" "$1"; VARIANT="$2"; shift 2 ;;
+    --passes) need_arg "$#" "$1"; NUM_PASSES="$2"; shift 2 ;;
+    --omega) need_arg "$#" "$1"; CD_OMEGA="$2"; shift 2 ;;
+    --tp) need_arg "$#" "$1"; TP_SIZE="$2"; shift 2 ;;
+    --max-model-len) need_arg "$#" "$1"; MAX_MODEL_LEN="$2"; shift 2 ;;
+    --port) need_arg "$#" "$1"; PORT="$2"; shift 2 ;;
+    --host) need_arg "$#" "$1"; HOST="$2"; shift 2 ;;
     --no-start) START_SERVER="0"; shift ;;
     --skip-models) SKIP_MODELS="1"; START_SERVER="0"; shift ;;
     --dry-run) DRY_RUN="1"; shift ;;
@@ -83,17 +90,15 @@ PER_GPU_GB=$(( PER_GPU_MB / 1024 ))
 TOTAL_VRAM_GB=$(( (PER_GPU_MB * (GPU_COUNT > 0 ? GPU_COUNT : 1)) / 1024 ))
 
 if [[ "$TP_SIZE" == "auto" ]]; then
-  if (( GPU_COUNT <= 1 )); then
-    TP_SIZE="1"
-  elif (( PER_GPU_GB >= 72 )); then
-    TP_SIZE="1"
-  elif (( GPU_COUNT >= 4 && PER_GPU_GB < 24 )); then
-    TP_SIZE="4"
-  elif (( GPU_COUNT >= 2 )); then
-    TP_SIZE="2"
-  else
-    TP_SIZE="1"
-  fi
+  TP_SIZE="1"
+elif [[ "$TP_SIZE" != "1" ]]; then
+  echo "ERROR: vllm-looped-qwen38 currently requires --tp 1 (tensor_parallel_size == 1; use a >=48 GB GPU for FP8 or >=80 GB for BF16)." >&2
+  exit 1
+fi
+
+if ! [[ "$NUM_PASSES" =~ ^[1-8]$ ]]; then
+  echo "ERROR: --passes must be an integer in 1..8, got '$NUM_PASSES'." >&2
+  exit 1
 fi
 
 EFFECTIVE_VRAM_GB=$(( (PER_GPU_MB * TP_SIZE) / 1024 ))
@@ -202,21 +207,70 @@ HOST="$HOST"
 DTYPE_FLAG="$DTYPE_STR"
 EXTRA=()
 
+_need_arg() {
+  if (( \$1 < 2 )); then
+    echo "ERROR: \$2 requires a value." >&2
+    exit 1
+  fi
+}
+
 while [[ \$# -gt 0 ]]; do
   case "\$1" in
-    --passes) export VLLM_LOOPED_NUM_PASSES="\$2"; shift 2 ;;
-    --omega) export VLLM_LOOPED_CD_OMEGA="\$2"; shift 2 ;;
-    --variant|--ckpt) export VLLM_LOOPED_CKPT="\$2"; shift 2 ;;
-    --model) MODEL="\$2"; shift 2 ;;
+    --passes) _need_arg "\$#" "\$1"; export VLLM_LOOPED_NUM_PASSES="\$2"; shift 2 ;;
+    --passes=*) export VLLM_LOOPED_NUM_PASSES="\${1#*=}"; shift ;;
+    --omega) _need_arg "\$#" "\$1"; export VLLM_LOOPED_CD_OMEGA="\$2"; shift 2 ;;
+    --omega=*) export VLLM_LOOPED_CD_OMEGA="\${1#*=}"; shift ;;
+    --variant|--ckpt) _need_arg "\$#" "\$1"; export VLLM_LOOPED_CKPT="\$2"; shift 2 ;;
+    --variant=*|--ckpt=*) export VLLM_LOOPED_CKPT="\${1#*=}"; shift ;;
+    --model) _need_arg "\$#" "\$1"; MODEL="\$2"; shift 2 ;;
+    --model=*) MODEL="\${1#*=}"; shift ;;
     --fp8) MODEL="Qwen/Qwen3.8-27B-FP8"; DTYPE_FLAG=""; shift ;;
     --bf16) MODEL="Qwen/Qwen3.8-27B"; DTYPE_FLAG="--dtype bfloat16"; shift ;;
-    --tp) TP="\$2"; shift 2 ;;
-    --max-model-len) MAX_LEN="\$2"; shift 2 ;;
-    --port) PORT="\$2"; shift 2 ;;
-    --host) HOST="\$2"; shift 2 ;;
+    -tp|-tp=*|--tp|--tp=*|--tensor*)
+      TP_FLAG="\$1"
+      if [[ "\$TP_FLAG" == *=* ]]; then
+        TP_VAL="\${TP_FLAG#*=}"
+        shift
+      else
+        if [[ \$# -lt 2 ]]; then
+          echo "ERROR: \$TP_FLAG requires a value (currently requires 1)." >&2
+          exit 1
+        fi
+        TP_VAL="\$2"
+        shift 2
+      fi
+      if [[ "\$TP_VAL" != "1" ]]; then
+        echo "ERROR: vllm-looped-qwen38 currently requires --tp 1 (tensor_parallel_size == 1; got '\$TP_VAL' via \$TP_FLAG)." >&2
+        exit 1
+      fi
+      TP="\$TP_VAL"
+      ;;
+    -tp?*)
+      TP_FLAG="\$1"
+      TP_VAL="\${TP_FLAG#-tp}"
+      if [[ "\$TP_VAL" != "1" ]]; then
+        echo "ERROR: vllm-looped-qwen38 currently requires --tp 1 (tensor_parallel_size == 1; got '\$TP_VAL' via \$TP_FLAG)." >&2
+        exit 1
+      fi
+      TP="\$TP_VAL"
+      shift
+      ;;
+    --max-model-len) _need_arg "\$#" "\$1"; MAX_LEN="\$2"; shift 2 ;;
+    --port) _need_arg "\$#" "\$1"; PORT="\$2"; shift 2 ;;
+    --host) _need_arg "\$#" "\$1"; HOST="\$2"; shift 2 ;;
     *) EXTRA+=("\$1"); shift ;;
   esac
 done
+
+if [[ "\$TP" != "1" ]]; then
+  echo "ERROR: vllm-looped-qwen38 currently requires --tp 1 (tensor_parallel_size == 1; got '\$TP')." >&2
+  exit 1
+fi
+
+if ! [[ "\$VLLM_LOOPED_NUM_PASSES" =~ ^[1-8]\$ ]]; then
+  echo "ERROR: --passes / VLLM_LOOPED_NUM_PASSES must be an integer in 1..8, got '\$VLLM_LOOPED_NUM_PASSES'." >&2
+  exit 1
+fi
 
 CMD=(
   "$PY_BIN" -m vllm.entrypoints.openai.api_server

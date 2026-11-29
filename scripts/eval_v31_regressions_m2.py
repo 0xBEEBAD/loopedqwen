@@ -42,7 +42,8 @@ def main() -> None:
 
     items = [
         json.loads(l)
-        for l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().splitlines()
+        for raw_l in (ROOT / "data/public_benchmarks/gpqa_diamond.jsonl").read_text().split("\n")
+        for l in (raw_l.rstrip("\r"),)
         if l.strip()
     ]
     tok = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
