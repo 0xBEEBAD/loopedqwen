@@ -129,6 +129,47 @@ Evaluated under official `Qwen3.8` sampling (`temperature=1.0`, `top_p=0.95`, `t
 
 ---
 
+## High-Quality, Low-Memory Apple Silicon: `8-Bit`, `4-Bit`, & `1.76-Bit` Ternary Bonsai
+
+Our `240 MB` `v3.1` recurrent adapter (trained on `BF16`) plugs **zero-shot** into `8-bit`, `4-bit`, and even **Prism's `1.76-bit` Ternary Bonsai 2.5 27B** (`Had.1024`, `9.0 GB` disk) via native `mlx-serve` plugin `v0.3.5` — **cutting KL divergence vs. `8-bit` by `-26%` (`0.217 → 0.160`) instead of compounding quantization drift**.
+
+![Low-Bit Depth Scaling Across 8-Bit, 4-Bit, and 1.76-Bit Bonsai](assets/charts/06_lowbit_depth_scaling_lines.png)
+
+### Complete `18`-Cell Depth × `LoopCD` Scoreboard (Identical M2 Max, `Hard-18` `<think>` Set)
+
+`Hard-18` = `6` Medium/Hard `LiveCodeBench v6` + `6` Hard `HumanEval+` (`<think>`) + `4` Boundary `GPQA Diamond` + `2` `AIME 2025` (calibrated at `44.4%` for `54 GB` `BF16` Non-Looped `T=1`, `55.6%` for `54 GB` `BF16` Looped `T=3+CD`). Peak RAM measured via macOS `ri_lifetime_max_phys_footprint` (captures Metal GPU wired buffers):
+
+| Quant & Mode (`Hard-18` on M2 Max) | Peak Unified RAM | **Score** | `LCB` / `HE+` / `GPQA` / `AIME` | **Mean Tokens** | `1`-Stream `tok/s` | **Time / Q (`1`-Stream)** | **3-Worker Wall** |
+|---|---:|---:|---|---:|---:|---:|---:|
+| **`8-bit` Non-Looped (`T=1`)** | `32.9 GB` | `44.4%` (`8/18`) | `2/6` · `3/6` · `1/4` · `2/2` | `3,543` | `12.73` | `278.3s` | `40.7m` |
+| **`8-bit` Looped `T=2` (`ω=0`)** | `34.0 GB` | `61.1%` (`11/18`) | `4/6` · `4/6` · `1/4` · `2/2` | `2,036` | `10.96` | `185.8s` | `31.6m` |
+| **`8-bit` Looped `T=2 + LoopCD` (`ω=0.25`)** | `34.4 GB` | **`61.1%` (`11/18`)** | `4/6` · `4/6` · `1/4` · `2/2` | **`1,911`** *(-46%)* | **`12.86`** | **`148.6s`** *(-47% faster!)* | **`29.5m`** |
+| **`8-bit` Looped `T=3 + LoopCD` (`ω=0.15`)** | `35.7 GB` | `55.6%` (`10/18`) | `3/6` · `4/6` · `1/4` · `2/2` | `2,164` *(-39%)* | `12.48` | `173.4s` *(-38%)* | `36.6m` |
+| **`8-bit` Looped `T=4` (`ω=0`)** | `35.8 GB` | `61.1%` (`11/18`) | `3/6` · `5/6` · `1/4` · `2/2` | `2,058` | `9.34` | `220.3s` | `43.2m` |
+| **`8-bit` Looped `T=4 + LoopCD` (`ω=0.15`)** | `37.0 GB` | **`66.7%` (`12/18`)** | **`4/6` · `5/6` · `1/4` · `2/2`** | `2,175` *(-39%)* | `9.81` | `221.7s` *(-20%)* | `46.0m` |
+| **`4-bit` Non-Looped (`T=1`)** | `22.9 GB` *(18.6G no-MTP)* | `38.9%` (`7/18`) | `1/6` · `4/6` · `1/4` · `1/2` | `3,314` | `16.68` | `198.7s` | `47.4m` |
+| **`4-bit` Looped `T=2` (`ω=0`)** | `24.1 GB` | `38.9%` (`7/18`) | `2/6` · `3/6` · `0/4` · `2/2` | `2,534` | `15.12` | `167.6s` | `33.7m` |
+| **`4-bit` Looped `T=2 + LoopCD` (`ω=0.25`)** | `23.7 GB` | **`50.0%` (`9/18`)** | `2/6` · `4/6` · `1/4` · `2/2` | `2,478` *(-25%)* | `14.89` | `166.4s` *(-16%)* | **`34.1m`** *(-28%)* |
+| **`4-bit` Looped `T=3 + LoopCD` (`ω=0.15`)** | **`22.0 GB`** *(20.0G no-MTP)* | **`50.0%` (`9/18`)** | **`3/6` · `3/6` · `1/4` · `2/2`** | **`2,322`** *(-30%)* | **`15.12`** | **`153.6s`** *(-23%)* | `38.4m` *(-19%)* |
+| **`4-bit` Looped `T=4` (`ω=0`)** | `25.7 GB` | `38.9%` (`7/18`) | `1/6` · `4/6` · `0/4` · `2/2` | `2,678` | `9.40` | `284.9s` | `51.7m` |
+| **`4-bit` Looped `T=4 + LoopCD` (`ω=0.15`)** | `23.8 GB` | **`50.0%` (`9/18`)** | `2/6` · `3/6` · **`2/4`** · `2/2` | `2,808` | `9.75` | `288.0s` | `62.8m` |
+| **`Bonsai 1.76-bit` Non-Looped (`T=1`)** | `12.1 GB` *(10.6G no-MTP)* | `44.4%` (`8/18`) | `2/6` · `4/6` · `0/4` · `2/2` | `3,716` | `20.36` | `182.5s` | `50.2m` |
+| **`Bonsai 1.76-bit` Looped `T=2` (`ω=0`)** | `12.3 GB` *(11.5G no-MTP)* | `44.4%` (`8/18`) | `3/6` · `3/6` · `0/4` · `2/2` | `3,261` | `11.82` | `275.9s` | `57.4m` |
+| **`Bonsai 1.76-bit` Looped `T=2 + LoopCD` (`ω=0.25`)** | **`12.3–17.1 GB`** *(11.5G no-MTP)* | **`50.0%` (`9/18`)** | **`3/6` · `3/6` · `1/4` · `2/2`** | `3,356` | `10.42` | `322.1s` | `61.8m` |
+| **`Bonsai 1.76-bit` Looped `T=3 + LoopCD` (`ω=0.15`)** | **`13.7 GB`** *(**11.8G** no-MTP)* | `44.4%` (`8/18`) | **`3/6`** · `2/6` · **`1/4`** · `2/2` | **`2,974`** *(-20%)* | `11.21` | `265.3s` | `68.8m` |
+| **`Bonsai 1.76-bit` Looped `T=4` (`ω=0`)** | `18.4 GB` | `27.8%` (`5/18`) | `1/6` · `2/6` · `0/4` · `2/2` | `3,690` | `7.41` | `498.0s` | `101.0m` |
+| **`Bonsai 1.76-bit` Looped `T=4 + LoopCD` (`ω=0.15`)** | `17.0 GB` | `38.9%` (`7/18`) | `2/6` · `3/6` · `0/4` · `2/2` | `3,400` | `6.78` | `501.5s` | `100.8m` |
+
+### Key Low-Memory Findings & `24 GB` M4 Pro Mac Mini Validation (`v0.3.5`)
+- **Minimal memory beating higher-memory baselines:** **`1.76-bit` Looped Bonsai (`T=2 + LoopCD`, `9/18 = 50.0%`) beats `32.9 GB` `8-bit` Non-Looped (`8/18`), `54 GB` `BF16` Non-Looped (`8/18`), and `22.9 GB` `4-bit` Non-Looped (`7/18`)** while tying `22 GB` `4-bit` Looped!
+- **`4-bit` Looped is strictly smarter *and* faster at the same RAM:** **`4-bit` `T=3+CD` / `T=2+CD` jumps `+11.1 pp` (`38.9% → 50.0%`)**, cuts tokens `-25%` to `-30%`, and finishes **`16%–23%` faster per question** (`34.1–38.4m` vs `47.4m`) — beating `32.9 GB` `8-bit` Non-Looped in `11 GB` less RAM and `1.8×` faster single-stream time!
+- **`LoopCD-Hidden` is the low-bit multiplier:** On `4-bit`, unguided looping stayed at `38.9%` (`7/18`) across `T=1/2/4`, while `LoopCD` added **`+11.1 pp` (`50.0%`) at every single depth**. Optimal depth scales with precision: **`T=2+CD`** peaks on `1.76-bit` Bonsai (`50.0%`), **`T=2+CD` / `T=3+CD`** win `4-bit` (`50.0%`), and **`T=4+CD`** reaches **`66.7%` (`12/18`, `+22.2 pp`)** on `8-bit` (while `T=2+CD` hits `61.1%` in just `148.6s/q` / `29.5m`).
+- **Real `24 GB` M4 Pro Mac mini (`v3.1.2` / plugin `0.3.5`):** With Chrome and desktop apps open (`17.6 GB` free), `4-bit` Looped failed preflight (`18.0 GB` needed), whereas **Looped Bonsai `0.3.5` loaded at `12.5 GB` Peak RAM (`11.5 GB` free!) with `32k` context + `71.8%–79.3%` MTP acceptance (`1.06` tok/round, `+41%` faster decode)**, ran **`6` simultaneous `16k` streams at `18.35 tok/s` aggregate in `12.1 GB` RAM (`--no-mtp --kv-quant 8`)**, and scored **`63.3%` (`19/30`) on official `AIME 2025`** (`19/19 = 100%` on every problem under the `14.3k` cap!).
+
+![1.76-Bit Looped Bonsai Beats 8-Bit and BF16 Non-Looped](assets/charts/twitter/x_07_bonsai_low_memory_hero.png)
+
+---
+
 ## Twice the Core Depth — Half the Surface Tokens
 
 ![Token Compression and MTP Speed Parity](assets/charts/02_speed_and_latency_breakthrough.png)
@@ -158,7 +199,7 @@ Full implementation recipes and architectural notes live in **[`docs/TO_EXPLORE.
 - [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), [`docs/TO_EXPLORE.md`](docs/TO_EXPLORE.md), & [`CHANGELOG.md`](CHANGELOG.md) — Plain-English AI User Guide, open optimization roadmap, and release changelog
 - [`install_mac.sh`](install_mac.sh) & [`scripts/build_mac_dmg.sh`](scripts/build_mac_dmg.sh) — One-command Apple Silicon installer (`mlx-serve` & `--python` modes) and `.dmg` builder
 - [`install_cuda.sh`](install_cuda.sh) & [`docker/vllm_looped/Dockerfile`](docker/vllm_looped/Dockerfile) — One-command NVIDIA CUDA (`vLLM`) installer and Docker image
-- [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) — Standalone zero-fork `mlx-serve v26.11.4+` Zig plugin (`liblooped_qwen38.dylib` `v0.3.1` with `LoopCD-Hidden` + `BF16 MTP`)
+- [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) — Standalone zero-fork `mlx-serve v26.11.4+` Zig plugin (`liblooped_qwen38.dylib` `v0.3.5` with `LoopCD-Hidden`, `BF16 MTP`, and native `1.76-bit` Bonsai Hadamard support)
 - [`vllm_looped_qwen38/`](vllm_looped_qwen38/README.md) — Standalone zero-fork `vLLM` Python plugin (`vllm.general_plugins`) for `Qwen3.8-27B` and `Qwen3.8-Flash-Next`
 - [`scripts/export_mlx_serve_pack.py`](scripts/export_mlx_serve_pack.py) & [`scripts/run_mlx.py`](scripts/run_mlx.py) — Zero-copy `mlx-serve` pack exporter and pure-Python `mlx-lm` runner
 - [`looped_qwen38.py`](looped_qwen38.py), [`looped_qwen38_flash.py`](looped_qwen38_flash.py), & [`speculative.py`](speculative.py) — MLX `gated_workspace` wrappers (`Qwen3.8-27B` & `Qwen3.8-Flash-Next`), log-space WY GatedDeltaNet chunk scan, and MTP/DFlash2 speculative decoding

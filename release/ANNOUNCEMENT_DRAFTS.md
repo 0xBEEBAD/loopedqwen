@@ -127,3 +127,34 @@ At `T=2`, extrapolating $(m_1 - m_0)$ mixes early pass-0 representation formatti
 - **NVIDIA CUDA GPUs (`vLLM` — defaults to `T=3 + LoopCD ω=0.15`, auto-downloads `v3.1` adapter):** `curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_cuda.sh | bash`
 - **HuggingFace (`~1.0 GB` drop-in overlay — `v3` + `v3.1` + BF16 MTP):** https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B
 - **GitHub (Everyday AI User Guide, Training, Log-Space WY Scan, & Eval JSONLs):** https://github.com/jasontitus/loopedqwen
+
+
+---
+
+## Low-Bit Quantization & `1.76-Bit` Ternary Bonsai Launch Drafts (`v3.1.2` / Plugin `v0.3.5`)
+
+### Draft 1 — X / Twitter Single-Post Hero (`Attach: x_07_bonsai_low_memory_hero.png` + `x_09_depth_scaling_by_quant.png`)
+
+What happens when you attach our 240 MB recurrent-depth loop adapter (trained on BF16) zero-shot to **1.76-bit Ternary Bonsai 2.5 27B**, **4-bit**, and **8-bit** Qwen3.8-27B on Apple Silicon?
+
+Instead of compounding quant error, **looping + LoopCD cuts KL vs 8-bit by -26%** and lets tiny quants **beat much larger un-looped models**:
+
+• **1.76-bit Looped Bonsai (`T=2+LoopCD`, 12–17 GB RAM):** **50.0% (9/18)** — beats **33 GB 8-bit Non-Looped (44.4%)**, **54 GB BF16 Non-Looped (44.4%)**, and **23 GB 4-bit Non-Looped (38.9%)**
+• **4-bit Looped (`T=3+CD` / `T=2+CD`, 22 GB RAM):** **50.0% (9/18, +11.1 pp)**, **-30% tokens**, **-23% faster wall-clock time** than 4-bit Non-Looped — beating 33 GB 8-bit Non-Looped in 11 GB less RAM
+• **8-bit Looped (`T=2+CD` / `T=4+CD`, 34–37 GB RAM):** **61.1% (11/18)** in **-47% less time/question (149s vs 278s)**, scaling up to **66.7% (12/18, +22.2 pp)** at `T=4+CD`
+• **Real 24 GB M4 Pro Mac mini:** Looped Bonsai fits at **12.5 GB Peak RAM (11.5 GB free!)** with **32k context + 78% MTP acceptance** (while 4-bit fails preflight with Chrome open), runs **6× concurrent 16k streams at 18.35 tok/s in 12.1 GB RAM**, and hits **63.3% (19/30) AIME 2025** (19/19 = 100% under the 14.3k cap!)
+
+MIT-licensed `v3.1.2` + native `mlx-serve` plugin `v0.3.5` (0 GB re-download if you already have Qwen3.8-27B):
+https://github.com/jasontitus/loopedqwen
+
+### Draft 2 — X / Twitter `4-Bit` Most-Popular Quant Card (`Attach: x_08_4bit_looped_vs_nonlooped.png`)
+
+Already running 4-bit Qwen3.8-27B locally on your Mac? Dropping our 240 MB loop adapter + LoopCD onto your existing 4-bit weights (0 GB re-download) makes it **smarter AND faster at the exact same RAM**:
+
+• **Accuracy:** 38.9% → **50.0% (+11.1 pp)** — beats 33 GB 8-bit Non-Looped (44.4%)
+• **Thinking tokens:** 3,314 → **2,322 (-30%)**
+• **Wall-clock time / answer:** 198.7s → **153.6–166.4s (-16% to -23% faster)**
+• **Peak Unified RAM:** 22.9 GB → **22.0 GB** (-0.9 GB)
+
+One-line Mac install:
+`curl -fsSL https://raw.githubusercontent.com/jasontitus/loopedqwen/main/install_mac.sh | bash`
