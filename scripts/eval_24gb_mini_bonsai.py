@@ -124,17 +124,30 @@ def main() -> None:
             dylib_034,
         )
 
-    # 3. Ensure Bonsai 2.5 27B 2-bit trunk is downloaded
+    # 3. Ensure Bonsai 2.5 27B 2-bit trunk is downloaded (stdlib + curl, zero pip deps)
     bonsai_dir = work / "Ternary-Bonsai-2.5-27B-mlx-2bit"
     if not (bonsai_dir / "model.safetensors").is_file():
         print("==> Pulling prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit (~5.9 GB)...", flush=True)
-        from huggingface_hub import snapshot_download
-
-        snapshot_download(
-            repo_id="prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
-            local_dir=str(bonsai_dir),
-            ignore_patterns=["mtp/*"],
+        bonsai_dir.mkdir(parents=True, exist_ok=True)
+        tree = json.loads(
+            urllib.request.urlopen(
+                "https://huggingface.co/api/models/prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit/tree/main"
+            ).read()
         )
+        for item in tree:
+            if item.get("type") != "file":
+                continue
+            rel = item["path"]
+            if rel.startswith("mtp/"):
+                continue
+            dst = bonsai_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            expected = int(item.get("size", -1))
+            if dst.is_file() and expected > 0 and dst.stat().st_size == expected:
+                continue
+            url_f = f"https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit/resolve/main/{rel}"
+            print(f"    fetching {rel} ({expected / 1e6:.1f} MB)...", flush=True)
+            subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(dst), url_f], check=True)
 
     # 4. Locate existing v3.1 adapter & calibrated MTP sidecar (or let exporter download)
     existing_pack = Path.home() / ".mlx-serve" / "models" / "Looped-Qwen3.8-27B"
@@ -192,8 +205,8 @@ def main() -> None:
         subprocess.run([mlx_bin, "plugin", "install", str(dylib), "--yes"], check=True)
 
     def start_srv(pack_dir: Path, log_path: Path, extra_args: list[str]) -> subprocess.Popen:
-        subprocess.run(["pkill", "-9", "-f", f"mlx-serve.*{args.port}"], check=False)
-        time.sleep(1.5)
+        subprocess.run(["pkill", "-9", "-x", "mlx-serve"], check=False)
+        time.sleep(2.5)
         fh = log_path.open("w")
         cmd = [mlx_bin, "--model", str(pack_dir), "--host", "127.0.0.1", "--port", str(args.port), *extra_args]
         proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT)
@@ -230,7 +243,7 @@ def main() -> None:
         auto_ctx_line = ""
         if check_auto_ctx:
             log_auto = work / f"srv_{tag}_autoctx.log"
-            p0 = start_srv(pack, log_auto, ["--ctx-size", "0"] + [a for a in extra_args if not a.startswith("--ctx-size")])
+            p0 = start_srv(pack, log_auto, ["--ctx-size", "0"])
             try:
                 time.sleep(1.0)
             finally:

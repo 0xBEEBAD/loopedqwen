@@ -20,7 +20,7 @@
 set -euo pipefail
 
 MLX_SERVE_VERSION="${MLX_SERVE_VERSION:-26.11.4}"
-LOOPED_VERSION="${LOOPED_VERSION:-v3.1.1}"
+LOOPED_VERSION="${LOOPED_VERSION:-v3.1.2}"
 GITHUB_REPO="jasontitus/loopedqwen"
 HF_ADAPTER_REPO="sliderforthewin/Looped-Qwen3.8-27B"
 

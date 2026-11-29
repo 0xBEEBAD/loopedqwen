@@ -3,16 +3,16 @@
 **A smarter, 2× more concise local coding & reasoning AI — upgrading `Qwen 3.8 27B` to loop internally before speaking so it solves harder problems in half the `<think>` tokens (`~2–3.5×` faster time-to-answer).**
 
 - **New to local AI? Read the plain-English [Everyday AI User Guide](docs/USER_GUIDE.md)** *(Browser Chat, Mac App, Claude Code, Cursor, Cline)*
-- **Download Mac `.dmg` & Installers:** [**GitHub Releases (`v3.1.1` Latest)**](https://github.com/jasontitus/loopedqwen/releases/latest) · [**Changelog & Resolved Issues**](CHANGELOG.md)
+- **Download Mac `.dmg` & Installers:** [**GitHub Releases (`v3.1.2` Latest)**](https://github.com/jasontitus/loopedqwen/releases/latest) · [**Changelog & Resolved Issues**](CHANGELOG.md)
 - **Weights & MTP Sidecar:** [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B)
-- **Developer Plugins:** [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) (`mlx-serve` `v0.3.4`) · [`vllm_looped_qwen38/`](vllm_looped_qwen38/README.md) (`vLLM` `v0.3.1`)
+- **Developer Plugins:** [`plugins/looped_qwen38/`](plugins/looped_qwen38/README.md) (`mlx-serve` `v0.3.5`) · [`vllm_looped_qwen38/`](vllm_looped_qwen38/README.md) (`vLLM` `v0.3.1`)
 
 > [!IMPORTANT]
-> **Updated in [`v3.1.1`](https://github.com/jasontitus/loopedqwen/releases/tag/v3.1.1) (`liblooped_qwen38` `v0.3.4`):**
-> - **Reasoning & sampler defaults fixed in `mlx-serve`:** `<think>` mode is now **enabled by default** (`thinking_default = .on`, `effort_vocab = .qwen38`) with `temperature = 0.6` instead of `thinking=off` / `temp=1.0`.
-> - **Full `16,384`-token context window on `24 GB` Macs:** Strips ~`850 MB` of unused `vision_tower.*` billing and auto-configures `16k` context (`8-bit` KV cache, `--no-mtp`) on `<32 GB` Macs instead of clamping to `890` tokens.
-> - **2.6× faster MTP speculative decoding on `32 GB+` Macs:** Fixed CPU-stream sidecar loading (`mtp.zig`) + `install_mac.sh` Homebrew detection & `plugin check` paths, and added native **Prism Bonsai 2.5 27B** (`1.76 bpw` Hadamard) + `mxfp4` + mixed `4/6/8-bit` gauge support.
-> - *Installed `v3.1.0` earlier? Re-run the one-line Mac installer below to upgrade in ~5 seconds (`0 GB` re-downloaded).*
+> **Updated in [`v3.1.2`](https://github.com/jasontitus/loopedqwen/releases/tag/v3.1.2) (`liblooped_qwen38` `v0.3.5`):**
+> - **Fixed Bonsai `1.76-bit` MTP speculative decoding (`0%` → `71.8%–79.3%` acceptance, `+41%` faster `<think>` decode, `~1.3 GB` less RAM):** Synced with the official `CommunityServe/plugins` catalog (`v0.3.5`, PR #3), letting the host rotate Bonsai's MTP head directly and fixing error-path memory safety. Fits comfortably on `16 GB` & `24 GB` Macs (`12.1–12.6 GB` peak Unified Memory at `16k–32k` context with full MTP ON or `6×` concurrent streams!).
+> - **Safe pack re-exports (PR #2):** `export_mlx_serve_pack.py` now never overwrites base model `generation_config.json` through stale symlinks, refuses overlapping `--out` paths, and cleans stale base links (`8/8` regression tests).
+> - **`vLLM`, MLX, & CUDA reliability fixes (PR #1):** Atomic two-phase `reload_loop_adapters()`, `TP=1` validation, `T_max` pass-slot clamping, packed 1D `thinking_mask` isolation for `LoopCD-Hidden`, opt-in `loop_guards.py`, plus MIT `LICENSE`.
+> - *Installed an earlier release? Re-run the one-line Mac installer below to upgrade in ~5 seconds (`0 GB` re-downloaded).*
 
 ![Official 80k Benchmark Scorecard](assets/charts/01_hero_benchmark_comparison.png)
 

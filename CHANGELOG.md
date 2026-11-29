@@ -1,5 +1,20 @@
 # Changelog
 
+## `v3.1.2` — Plugin `0.3.5` (Bonsai MTP Fix `0% → 78%`), Safe Pack Exporter, & `vLLM`/MLX Guards (2026-11-28)
+
+### Key Improvements & Bug Fixes (`liblooped_qwen38` `v0.3.5`, PRs #1–#3)
+1. **Synced `liblooped_qwen38.dylib` to `v0.3.5` with `CommunityServe/plugins` catalog (PR #3):**
+   - Replaced custom unrotated Bonsai MTP head construction with host-rotated `Weight.side/.block`, saving ~`1.3 GB` RAM and fixing **Ternary Bonsai 2.5 27B (`1.76-bit`) MTP draft acceptance from `0.0%` → `71.8%–79.3%`** (`+41%` faster `<think>` decode on a `24 GB` M4 Pro Mac mini at `12.5 GB` peak Unified Memory with `32k` context).
+   - Generalized `LoopCD` `ref_pass` (`1..T-1`), added per-model `loopcd` settings parsing, added LoopCD parameters to `CacheFacts.layout_namespace`, added `resident_bytes` adapter billing, hardened config validation, and fixed double-free error paths in `mtp.zig` and `plugin.zig` while keeping `thinking_default = .on` and `effort_vocab = .qwen38`.
+   - Built against `mlx-serve-plugin-kit-26.11.4` (`Zig 0.17.0`), passed Zig unit tests + `mlx-serve plugin check` (`26.11.4`).
+2. **Exporter symlink protection & regression tests (PR #2):**
+   - `scripts/export_mlx_serve_pack.py` now routes all pack-owned JSON writes through `write_pack_file()` (never modifying base model files through stale symlinks), refuses `--out` dirs overlapping the base model (`check_out_dir()`), and drops stale base links (`remove_base_links()`), verified by 8 stdlib regression tests in `tests/test_export_mlx_serve_pack.py`.
+3. **Checkpoint compatibility, `TP=1` enforcement, atomic hot-swap, & opt-in loop guards (PR #1):**
+   - Added `LoopConfig.from_metadata` / `FlashLoopConfig.from_metadata` in `scripts/run_mlx.py`, strict `TP=1` checks in `install_cuda.sh`, CUDA-Graph-safe `cd_thinking_buf` + 1D packed batch isolation for `LoopCD-Hidden`, two-phase atomic `reload_loop_adapters()`, `T_max` pass-slot clamping, and opt-in `loop_guards.py` / `form_a_u1_quant.py` modules.
+4. **Added MIT `LICENSE`**.
+
+---
+
 ## `v3.1.1` — `mlx-serve` Reasoning/Sampler Defaults, `24 GB` Mac `16k` Context, `2.6×` MTP Fix, & Bonsai Hadamard Support (2026-11-28)
 
 ### Key Improvements & Bug Fixes (`liblooped_qwen38` `v0.3.4`)
