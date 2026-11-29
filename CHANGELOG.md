@@ -1,5 +1,22 @@
 # Changelog
 
+## `v3.1.1` — `mlx-serve` Reasoning/Sampler Defaults, `24 GB` Mac `16k` Context, `2.6×` MTP Fix, & Bonsai Hadamard Support (2026-11-28)
+
+### Key Improvements & Bug Fixes (`liblooped_qwen38` `v0.3.4`)
+1. **Enabled `<think>` reasoning & `temp = 0.6` by default in `mlx-serve` (`config.zig`, `export_mlx_serve_pack.py`):**
+   - Fixed `p.chat.thinking_default` from `.off` → **`.on`**, set `p.chat.effort_vocab = .qwen38`, and updated exported `generation_config.json` from `"temperature": 1.0` → **`0.6`**. Previously, default chat requests ran with `thinking=false` and `temp=1.0` unless manually overridden.
+2. **Restored full `16,384`-token context window & prefix cache on `24 GB` Macs (`install_mac.sh`, `export_mlx_serve_pack.py`):**
+   - Stripped un-loaded `vision_tower.*` keys and `vision_config` from exported text packs (~`850 MB` of phantom weight billing saved on `mxfp4` / multimodal base packs).
+   - On `< 32 GB` Macs (`24 GB`), `install_mac.sh` now defaults to `--no-mtp` (`--mtp` to force) + `--ctx-size 16384 --kv-quant 8`, freeing `~2.1 GB` so `mlx-serve` no longer clamps context to `890` tokens or `0 MB` hot-cache.
+3. **Fixed `[Load::eval_gpu]` bug that disabled BF16 MTP speculative decoding (`mtp.zig`, `plugin.zig`):**
+   - `mlx_load_safetensors` now loads `model-mtp.safetensors` and `loop_adapter.safetensors` on a CPU stream (`mlx_default_cpu_stream_new()`), restoring **`2.2×–2.6×` faster single-stream decode** on `32 GB+` Macs.
+4. **Fixed `install_mac.sh` Homebrew `mlx-serve` detection & `plugin check` path:**
+   - Fixed `find_compatible_mlx_serve` when `mlx-serve plugin --help` exits with code `1` (preventing duplicate standalone downloads when Homebrew `mlx-serve 26.11.4` is already installed) and fixed `plugin check` after `plugin install` strips the `lib` prefix.
+5. **Added native Prism Bonsai 2.5 27B (`prism_hadamard_qwen35`) & Loop-Aware Mixed `4/6/8-bit` + `G1/G2` Gauge support:**
+   - `liblooped_qwen38.dylib` (`v0.3.4`) now natively executes `block=1024` signed Walsh-Hadamard rotations (`mlx_hadamard_transform`) on `2-bit` ternary Bonsai packs (including chunked unrotated `8-bit` MTP head construction), fixed `6-bit` `_linear_dims` in `looped_qwen38.py`, and added `scripts/build_loop_mixed_pack.py`.
+
+---
+
 ## `v3.1.0` — Turnkey Mac & CUDA Installers, Everyday User Guide, `LoopCD-Hidden`, & `Qwen3.8-Flash-Next` (2026-11-28)
 
 ### Highlights for AI Users
