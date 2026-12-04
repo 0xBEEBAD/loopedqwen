@@ -116,6 +116,7 @@ def main() -> None:
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--wait-for-hf-ckpt", action="store_true", help="Run stock_t1 immediately (if requested), then poll HF for stage2_sft checkpoint before remaining arms")
     ap.add_argument("--upgrade-live-pod", default="", help="host:port of live training pod to hot-upgrade with fla-core + 240-step SFT + w3 shard")
+    ap.add_argument("--patch-eval-only", default="", help="host:port of live training pod: update vLLM plugin & eval harness in-place WITHOUT touching running SFT")
     ap.add_argument("--pod-name", default="loopedqwen4-35b-train")
     ap.add_argument("--only-arms", default="v41_t2,v41_t2_cd020,v41_t3,v41_t3_cd015,v41_d1_lora,stock_t1")
     ap.add_argument("--worker-order", default="w2,w3,w1")
@@ -129,6 +130,37 @@ def main() -> None:
 
     local_out = ROOT / args.local_out
     local_out.mkdir(parents=True, exist_ok=True)
+
+    if args.patch_eval_only:
+        p_host, p_port_s = args.patch_eval_only.split(":", 1)
+        p_port = int(p_port_s)
+        for up_rel in (
+            "scripts/vllm_eval_v4_six_arm.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/__init__.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/layers.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen4_exp.py",
+        ):
+            assert scp_to(p_host, p_port, str(ROOT / up_rel), f"/workspace/loopedqwen/{up_rel}") == 0
+        patch_cmd = (
+            "set -euo pipefail\n"
+            "export PATH=\"$HOME/.local/bin:/usr/local/bin:/workspace/uvbin:$PATH\"\n"
+            "export UV_CACHE_DIR=/workspace/.uv_cache\n"
+            "export UV_LINK_MODE=copy\n"
+            "uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38\n"
+            "PYTHONPATH=\"/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${PYTHONPATH:-}\" "
+            "/opt/vllm/bin/vllm-python -c \""
+            "from vllm.plugins import load_general_plugins; "
+            "from vllm.config import engram as _ec; "
+            "from vllm.model_executor.models import config as _mc; "
+            "load_general_plugins(); "
+            "assert _ec._NGRAM_LAYER_FIELDS.get('LoopedQwen4MoeForCausalLM') == 'ple_layer_ids', _ec._NGRAM_LAYER_FIELDS; "
+            "assert 'LoopedQwen4MoeForCausalLM' in _mc.MODELS_CONFIG_MAP; "
+            "print('[PATCH-EVAL-ONLY OK] Engram + MODELS_CONFIG_MAP registered for LoopedQwen4MoeForCausalLM!')\"\n"
+            "ps aux | grep '[t]rain_fp8_sft.py' || true\n"
+        )
+        assert ssh_run(p_host, p_port, patch_cmd, timeout_s=60) == 0, "Failed --patch-eval-only"
+        print(f"[q4-patch] Patched vLLM plugin & eval harness on {p_host}:{p_port} without touching running SFT!", flush=True)
+        return
 
     if args.upgrade_live_pod:
         u_host, u_port_s = args.upgrade_live_pod.split(":", 1)
@@ -295,10 +327,12 @@ echo "================ SHARD W3 COMPLETE ================"
         swap_cmd = (
             f"cat <<'EOF_Q4_FAST' > /workspace/run_qwen4_fast_sft_w3.sh\n{fast_sft_w3}\nEOF_Q4_FAST\n"
             "chmod +x /workspace/run_qwen4_fast_sft_w3.sh\n"
-            "OLD_PIDS=$(pgrep -f 'run_qwen4_pipeline.sh|train_fp8_sft.py' || true)\n"
-            "if [ -n \"$OLD_PIDS\" ]; then kill -9 $OLD_PIDS || true; sleep 4; fi\n"
+            "for p in $(pgrep -f '[r]un_qwen4_pipeline.sh|[t]rain_fp8_sft.py|[r]un_qwen4_fast_sft_w3.sh' || true); do\n"
+            "  if [ \"$p\" != \"$$\" ] && [ \"$p\" != \"$PPID\" ]; then kill -9 \"$p\" 2>/dev/null || true; fi\n"
+            "done\n"
+            "sleep 4\n"
             "nohup timeout --signal=TERM 21600 bash /workspace/run_qwen4_fast_sft_w3.sh >> /workspace/qwen4_pipeline.log 2>&1 < /dev/null &\n"
-            "sleep 2 && ps aux | grep run_qwen4_fast_sft_w3.sh | grep -v grep\n"
+            "sleep 2 && ps aux | grep '[r]un_qwen4_fast_sft_w3.sh'\n"
         )
         assert ssh_run(u_host, u_port, swap_cmd, timeout_s=60) == 0, "Failed hot-upgrading live pod"
         print(f"[q4-upgrade] Hot-upgraded {u_host}:{u_port} onto Triton fla-core + 240-step SFT + {args.only_arms}!", flush=True)
@@ -677,12 +711,12 @@ PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONP
   --core-start 12 --core-end 28 \\
   --mixer-layers 15,19,23,27 --mixer-source core_exit \\
   --coda-lora-layers 8 --gate-lora-rank 16 \\
-  --delta-rms-match --freeze-lora-steps 90 --steps 360 \\
+  --delta-rms-match --freeze-lora-steps 60 --steps 240 \\
   --pack-len 8192 --grad-accum 4 \\
-  --lr 1.0e-4 --lora-lr 2.5e-5 --gate-lr-mult 12.0 --warmup-steps 20 \\
+  --lr 1.0e-4 --lora-lr 2.5e-5 --gate-lr-mult 12.0 --warmup-steps 15 \\
   --anchor-dropout 0.20 --lam-kl 0.18 --lam-stop 0.04 --ret-frac 0.22 \\
   --train-passes 2,3 --pin-layers all \\
-  --eval-every 45 --abort-check-step 90 --abort-min-loop-gain 0.002
+  --eval-every 40 --abort-check-step 60 --abort-min-loop-gain 0.001
 
 if [ -f runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors ]; then
   Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
@@ -842,6 +876,8 @@ from vllm import ModelRegistry
 load_general_plugins()
 archs = ModelRegistry.get_supported_archs()
 assert 'LoopedQwen4MoeForCausalLM' in archs, f'Missing LoopedQwen4MoeForCausalLM in {{archs}}'
+from vllm.config import engram as _engram_cfg
+assert _engram_cfg._NGRAM_LAYER_FIELDS.get('LoopedQwen4MoeForCausalLM') == 'ple_layer_ids', _engram_cfg._NGRAM_LAYER_FIELDS
 from vllm_looped_qwen38.modeling_looped_qwen4_exp import (
     LoopedQwen4MoeModel,
     LoopedQwen4MoeForCausalLM,
@@ -919,8 +955,11 @@ echo "================ ALL QWEN4-35B STAGES COMPLETE ================"
                 print(f"[poll {(time.time()-t_start)/60:.1f}m] Pod {pod_id} self-terminated cleanly!", flush=True)
                 break
             if not running:
-                print(f"[poll {(time.time()-t_start)/60:.1f}m] Pod {pod_id} entered EXITED state; terminating cleanly!", flush=True)
-                break
+                time.sleep(10)
+                exists2, running2 = pod_is_running(api_key, pod_id)
+                if not exists2 or not running2:
+                    print(f"[poll {(time.time()-t_start)/60:.1f}m] Pod {pod_id} entered EXITED state; terminating cleanly!", flush=True)
+                    break
             try:
                 out = ssh_run_capture(host, port, "tail -n 3 /workspace/qwen4_pipeline.log 2>/dev/null | tr '\\n' ' | ' | tail -c 380")
                 print(f"[poll {(time.time()-t_start)/60:.1f}m] {out}", flush=True)

@@ -213,8 +213,7 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
-        if self.has_mixer_slot is None:
-            self.has_mixer_slot = (f"{pfx}gamma" in tensors)
+        self.has_mixer_slot = bool(self.has_mixer_slot) or (f"{pfx}gamma" in tensors)
         if f"{pfx}gamma" not in tensors:
             hc_hidden = int(self.g_eff.numel())
             eff_rank = int(self.mix_a_t.shape[1])

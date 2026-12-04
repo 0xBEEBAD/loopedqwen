@@ -673,11 +673,21 @@ def run_worker(args: argparse.Namespace) -> None:
         ]
         llm = None
         for extra_kw in q4_extra_candidates:
+            trial_kw = dict(llm_kw)
+            if "engram_config" not in extra_kw:
+                # Without 20.5 GB host-pinned PLE offload, tighten batch concurrency on 80-94 GB GPUs
+                trial_kw["max_num_seqs"] = 112 if vram_gb >= 120 else (64 if vram_gb >= 90 else 44)
+                trial_kw["gpu_memory_utilization"] = 0.92
             try:
-                llm = LLM(**llm_kw, **extra_kw)
-                print(f"[worker init] Qwen4 fast engine options active: {extra_kw}", flush=True)
+                llm = LLM(**trial_kw, **extra_kw)
+                print(
+                    f"[worker init] Qwen4 fast engine options active: {extra_kw} "
+                    f"(max_num_seqs={trial_kw['max_num_seqs']})",
+                    flush=True,
+                )
                 break
-            except TypeError:
+            except (TypeError, ValueError) as exc:
+                print(f"[worker init] Candidate {extra_kw} rejected ({type(exc).__name__}: {exc}); trying fallback...", flush=True)
                 continue
         if llm is None:
             llm = LLM(**llm_kw)
