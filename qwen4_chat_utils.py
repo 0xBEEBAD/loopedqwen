@@ -33,7 +33,13 @@ _STOP_MARKERS: Tuple[str, ...] = (
 
 def is_qwen4_tokenizer(tok: Any) -> bool:
     cls_name = type(tok).__name__
-    return "Qwen4" in cls_name or hasattr(tok, "tokenize_segment")
+    if "Qwen4" in cls_name or hasattr(tok, "tokenize_segment"):
+        return True
+    name_or_path = str(getattr(tok, "name_or_path", "") or "").lower()
+    if "qwen4" in name_or_path:
+        return True
+    tmpl = str(getattr(tok, "chat_template", "") or "")
+    return "Supported efforts are xhigh, high, low and off" in tmpl
 
 
 def load_tokenizer_safe(model_id_or_dir: str | Path, *, local_files_only: bool = False):
@@ -124,7 +130,7 @@ def render_chat_ids(
     for kw in cand_kws:
         try:
             return _unpack_token_ids(tok.apply_chat_template(messages, **kw))
-        except (TypeError, ValueError) as exc:
+        except Exception as exc:
             last_err = exc
             continue
     if last_err is not None:

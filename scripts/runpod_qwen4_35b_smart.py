@@ -254,6 +254,9 @@ import json, os, re, shutil, sys, tarfile, urllib.request
 from pathlib import Path
 
 dst_sp = Path(sys.argv[1])
+dst_cuda = Path(sys.argv[2])
+dst_sp.mkdir(parents=True, exist_ok=True)
+dst_cuda.mkdir(parents=True, exist_ok=True)
 repo = "vllm/vllm-openai"
 tag = "qwen4"
 tok = json.loads(urllib.request.urlopen(
@@ -271,8 +274,19 @@ if "manifests" in m:
     m = json.loads(urllib.request.urlopen(req2, timeout=30).read())
 
 layers = m.get("layers", [])
-print(f"[oci-qwen4] Streaming {len(layers)} layers from {repo}:{tag} into {dst_sp} ...", flush=True)
-sp_pat = re.compile(r"^(?:usr/local|usr|opt/[^/]+|root/[^/]+)/lib/python3(?:\\.\\d+)?/(?:dist|site)-packages/(.+)$")
+print(f"[oci-qwen4] Streaming {len(layers)} layers from {repo}:{tag} into {dst_sp} & {dst_cuda} ...", flush=True)
+sp_pat = re.compile(r"^usr/local/lib/python3\\.14/(?:dist|site)-packages/(.+)$")
+cuda_pat = re.compile(r"^usr/local/cuda(?:-13(?:\\.\\d+)?)?/targets/x86_64-linux/lib/(.+)$")
+
+def _match_root(path_s):
+    m1 = sp_pat.match(path_s)
+    if m1:
+        return dst_sp, m1.group(1)
+    m2 = cuda_pat.match(path_s)
+    if m2:
+        return dst_cuda, m2.group(1)
+    return None, ""
+
 tmp_tar = Path("/workspace/_oci_layer.tar.gz")
 for idx, lyr in enumerate(layers):
     sz_mb = lyr.get("size", 0) / (1024 ** 2)
@@ -290,25 +304,26 @@ for idx, lyr in enumerate(layers):
         with tarfile.open(tmp_tar, mode="r:*") as tf:
             for mem in tf:
                 nm = mem.name.lstrip("./")
-                mt = sp_pat.match(nm)
-                if not mt:
+                root_dir, rel = _match_root(nm)
+                if root_dir is None:
                     continue
-                rel = mt.group(1)
                 if ".wh..wh." in rel:
                     continue
                 if "/.wh." in ("/" + rel):
                     wh_base = rel.rsplit(".wh.", 1)
-                    target_rm = dst_sp / (wh_base[0] + wh_base[1])
+                    target_rm = root_dir / (wh_base[0] + wh_base[1])
                     if target_rm.is_dir():
                         shutil.rmtree(target_rm, ignore_errors=True)
                     elif target_rm.exists() or target_rm.is_symlink():
                         target_rm.unlink()
                     continue
-                out_path = dst_sp / rel
+                out_path = root_dir / rel
                 if mem.isdir():
                     out_path.mkdir(parents=True, exist_ok=True)
                 elif mem.isfile():
                     out_path.parent.mkdir(parents=True, exist_ok=True)
+                    if out_path.is_symlink():
+                        out_path.unlink()
                     src_f = tf.extractfile(mem)
                     if src_f is not None:
                         with open(out_path, "wb") as wf:
@@ -321,6 +336,14 @@ for idx, lyr in enumerate(layers):
                     if out_path.exists() or out_path.is_symlink():
                         out_path.unlink()
                     os.symlink(mem.linkname, out_path)
+                elif mem.islnk():
+                    lnk_root, lnk_rel = _match_root(mem.linkname.lstrip("./"))
+                    if lnk_root is not None and (lnk_root / lnk_rel).exists():
+                        out_path.parent.mkdir(parents=True, exist_ok=True)
+                        if out_path.exists() or out_path.is_symlink():
+                            out_path.unlink()
+                        shutil.copy2(lnk_root / lnk_rel, out_path)
+                        extracted += 1
     except tarfile.ReadError:
         pass
     finally:
@@ -344,7 +367,7 @@ try:
 except Exception:
     pass
 "
-/opt/vllm/bin/python -u scripts/distill_qwen4_35b_traces.py \\
+/opt/vllm/bin/vllm-python -u scripts/distill_qwen4_35b_traces.py \\
   --model "{args.hf_model}" \\
   --code-pool data/v3_bugopt/rlvr_pool.jsonl \\
   --eval-cache runs/qwen4_35b_v41/eval_6arm/_bench_cache \\
@@ -355,7 +378,7 @@ except Exception:
   --n-agent {args.n_agent} \\
   --k-think 3 \\
   --min-think-chars 400
-/opt/vllm/bin/python -u -c "
+python3 -u -c "
 import json
 from pathlib import Path
 from scripts.verify_zero_contamination import build_eval_index, check_text_contaminated
@@ -455,7 +478,7 @@ fi
 echo "================ STAGE 3: Multi-Domain Progressive Contrastive GSPO RLVR ({args.rlvr_prompts} prompts, {args.steps_rlvr} steps) ================"
 python3 -u scripts/train_v3_rlvr.py \\
   --phase all \\
-  --vllm-python /opt/vllm/bin/python \\
+  --vllm-python /opt/vllm/bin/vllm-python \\
   --model "{args.hf_model}" \\
   --mlx-model /workspace/qwen4_35b_mlx4bit \\
   --resume "$Q4_SFT_BEST" \\
@@ -565,30 +588,52 @@ export UV_HTTP_TIMEOUT=90
 
 pip install -q --no-warn-script-location tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub || uv pip install --system tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub
 
-echo "[q4-pod] Populating /opt/vllm directly from official docker.io/vllm/vllm-openai:qwen4 Python 3.12 site-packages..."
+echo "[q4-pod] Populating /opt/vllm (Python 3.14) directly from official docker.io/vllm/vllm-openai:qwen4..."
 cat <<'EOF_OCI_PY' > /tmp/overlay_qwen4_vllm.py
 {oci_overlay_py}
 EOF_OCI_PY
-uv venv /opt/vllm --python 3.12 --clear
-python3 -u /tmp/overlay_qwen4_vllm.py /opt/vllm/lib/python3.12/site-packages
+uv venv /opt/vllm --python 3.14 --clear
+python3 -u /tmp/overlay_qwen4_vllm.py /opt/vllm/lib/python3.14/site-packages /opt/vllm/cuda_lib64
+for cand in /usr/local/nvidia/lib64/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1; do
+  if [ -e "$cand" ]; then
+    ln -sf "$cand" /opt/vllm/cuda_lib64/libcuda.so
+    ln -sf "$cand" /opt/vllm/cuda_lib64/libcuda.so.1
+    break
+  fi
+done
+cat <<'EOF_VP' > /opt/vllm/bin/vllm-python
+#!/usr/bin/env bash
+NV_LIBS=$(find /opt/vllm/lib/python3.14/site-packages/nvidia -maxdepth 2 -type d -name lib 2>/dev/null | paste -sd: - || true)
+export LD_LIBRARY_PATH="/opt/vllm/lib/python3.14/site-packages/torch/lib:${{NV_LIBS}}:/opt/vllm/cuda_lib64:${{LD_LIBRARY_PATH:-}}"
+if ! /opt/vllm/bin/python -c "import hf_transfer" >/dev/null 2>&1; then
+  unset HF_HUB_ENABLE_HF_TRANSFER
+fi
+exec /opt/vllm/bin/python "$@"
+EOF_VP
+chmod +x /opt/vllm/bin/vllm-python
+
 for pkg_spec in "hf_transfer:hf_transfer" "pyarrow:pyarrow" "tiktoken:tiktoken" "xgrammar:xgrammar"; do
   mod_name="${{pkg_spec%%:*}}"
   whl_name="${{pkg_spec##*:}}"
-  if ! /opt/vllm/bin/python -c "import ${{mod_name}}" >/dev/null 2>&1; then
+  if ! /opt/vllm/bin/vllm-python -c "import ${{mod_name}}" >/dev/null 2>&1; then
     uv pip install --python /opt/vllm/bin/python --no-deps "${{whl_name}}" || true
   fi
 done
 
 uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
 python3 -m unittest tests/test_qwen4_35b_loop.py
-/opt/vllm/bin/python -c "
-import vllm.model_executor.models.qwen4_moe  # verify compiled torch+vllm Qwen4 ABI
+/opt/vllm/bin/vllm-python -c "
+import torch
+assert torch.cuda.is_available(), 'torch.cuda not available in /opt/vllm'
+_x = torch.randn(64, 64, device='cuda', dtype=torch.bfloat16) @ torch.randn(64, 64, device='cuda', dtype=torch.bfloat16)
+torch.cuda.synchronize()
+import vllm.model_executor.models.qwen4_moe  # verify compiled torch+vllm Qwen4 cp314 ABI
 from vllm.plugins import load_general_plugins
 from vllm import ModelRegistry
 load_general_plugins()
 archs = ModelRegistry.get_supported_archs()
 assert 'LoopedQwen4MoeForCausalLM' in archs, f'Missing LoopedQwen4MoeForCausalLM in {{archs}}'
-print('[QWEN4-VLLM-PLUGIN-GATE PASS] LoopedQwen4MoeForCausalLM + qwen4_moe verified!')
+print(f'[QWEN4-VLLM-PLUGIN-GATE PASS] Python 3.14 + torch={{torch.__version__}} + LoopedQwen4MoeForCausalLM + qwen4_moe verified!')
 "
 
 echo "=== Pre-fetching Qwen4-35B-A3B-FP8 + scrubbed prompt pools ==="
@@ -612,7 +657,7 @@ except Exception:
 "
 mv data/v3_bugopt/v3_data/* data/v3_bugopt/ || true
 cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
-/opt/vllm/bin/python -u scripts/verify_zero_contamination.py --cache-dir runs/qwen4_35b_v41/eval_6arm/_bench_cache --scrub-in-place --strict
+python3 -u scripts/verify_zero_contamination.py --cache-dir runs/qwen4_35b_v41/eval_6arm/_bench_cache --scrub-in-place --strict
 
 {distill_block}
 {train_block}
@@ -620,7 +665,7 @@ cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
 echo "================ STAGE 4: Paired 4-Arm vLLM Evaluation (T=3+CD vs d=1 vs Stock vs T=2+CD + LCBv6 all33) ================"
 export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
 export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
-/opt/vllm/bin/python -u scripts/vllm_eval_v4_six_arm.py \\
+/opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
   --model "{args.hf_model}" \\
   --v41-sft-ckpt "$Q4_SFT_BEST" \\
   --v41-ckpt "$Q4_FINAL_CKPT" \\
