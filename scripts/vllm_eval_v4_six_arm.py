@@ -71,6 +71,28 @@ from scripts.vllm_eval_grid import (
 # 1. Self-Contained Dataset Bootstrap + Agentic Tool Suites
 # ==============================================================================
 
+# Canonical Looped DeepSeek-V4.1 (`mlx-stq-trainer/bench/`) LiveCodeBench v6 ID sets
+# for exact 1:1 cross-architecture comparison (DeepSeek-V4.1 vs Qwen3.8-27B vs Qwen4-35B-A3B).
+DSV41_SMOKE4_IDS: Tuple[str, ...] = ("arc190_d", "arc196_b", "arc193_b", "3674")
+DSV41_LCB20_IDS: Tuple[str, ...] = (
+    "3697", "3714", "3750", "3751", "3764", "3770", "3783",
+    "abc388_c", "abc388_e", "abc389_f", "abc394_f", "abc396_g",
+    "abc397_c", "abc397_g", "abc398_c", "abc400_c",
+    "arc193_a", "arc194_e", "arc195_c", "arc196_c",
+)
+DSV41_R13_IDS: Tuple[str, ...] = (
+    "3701", "3770", "abc389_g", "abc390_g", "abc392_g", "abc394_g",
+    "abc397_f", "arc192_e", "arc194_b", "arc194_e", "abc388_f", "abc397_g", "arc193_a",
+)
+DSV41_ALL33_IDS: Tuple[str, ...] = (
+    "arc190_d", "arc196_b", "arc193_b", "3674", "3697", "3714", "3750", "3751",
+    "3764", "3770", "3783", "abc388_c", "abc388_e", "abc389_f", "abc394_f", "abc396_g",
+    "abc397_c", "abc397_g", "abc398_c", "abc400_c", "arc193_a", "arc194_e", "arc195_c",
+    "arc196_c", "3701", "abc389_g", "abc390_g", "abc392_g", "abc394_g", "abc397_f",
+    "arc192_e", "arc194_b", "abc388_f",
+)
+
+
 def _hf_dl(repo_id: str, filename: str, cache_dir: Path) -> Path:
     from huggingface_hub import hf_hub_download
 
@@ -355,7 +377,11 @@ def grade_bfcl_item(item: dict, raw_text: str, thinking: bool) -> bool:
     return True
 
 
-def load_all_v4_suites(cache_dir: Path, think_cap: int = 28672) -> Dict[str, dict]:
+def load_all_v4_suites(
+    cache_dir: Path,
+    think_cap: int = 28672,
+    include_dsv41_all33: bool = False,
+) -> Dict[str, dict]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     pub_dir = ROOT / "data/public_benchmarks"
     pub_dir.mkdir(parents=True, exist_ok=True)
@@ -489,6 +515,18 @@ def load_all_v4_suites(cache_dir: Path, think_cap: int = 28672) -> Dict[str, dic
             "top_k": 20,
         },
     }
+    if include_dsv41_all33:
+        by_qid = {str(r.get("question_id")): r for r in lcb_all}
+        dsv41_items = [by_qid[qid] for qid in DSV41_ALL33_IDS if qid in by_qid]
+        suites["lcb_dsv41_all33"] = {
+            "items": dsv41_items,
+            "thinking": True,
+            "effort": "high",
+            "max_tokens": 32768,
+            "temp": 0.0,
+            "top_p": 1.0,
+            "top_k": -1,
+        }
     return {k: v for k, v in suites.items() if len(v["items"]) > 0}
 
 
@@ -497,7 +535,7 @@ def build_prompt_v4(sname: str, item: dict) -> str:
         return build_he_prompt(item)
     if sname == "humanevalfix_think":
         return build_humanevalfix_prompt(item)
-    if sname == "livecodebench_v6":
+    if sname in ("livecodebench_v6", "lcb_dsv41_all33"):
         return build_lcb_prompt(item)
     if sname in ("aime_2024", "aime_2025"):
         return build_aime_prompt(item)
@@ -511,7 +549,7 @@ def grade_v4(sname: str, item: dict, full_txt: str, thinking: bool) -> bool:
         return grade_humaneval_plus(item, extract_code(full_txt, thinking=False))
     if sname == "humanevalfix_think":
         return grade_humanevalfix(item, extract_code(full_txt, thinking=thinking))
-    if sname == "livecodebench_v6":
+    if sname in ("livecodebench_v6", "lcb_dsv41_all33"):
         return grade_livecodebench(item, extract_code(full_txt, thinking=thinking))
     if sname in ("aime_2024", "aime_2025"):
         if thinking and "</think>" not in full_txt:
@@ -536,12 +574,20 @@ def run_worker(args: argparse.Namespace) -> None:
     from vllm.plugins import load_general_plugins
 
     load_general_plugins()
-    assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
+    supported = ModelRegistry.get_supported_archs()
+    assert any(
+        a in supported
+        for a in ("LoopedQwen3_5ForCausalLM", "LoopedQwen4MoeForCausalLM", "LoopedQwen4ExpForCausalLM")
+    )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / "_bench_cache"
-    suites = load_all_v4_suites(cache_dir, think_cap=args.think_cap)
+    suites = load_all_v4_suites(
+        cache_dir,
+        think_cap=args.think_cap,
+        include_dsv41_all33=bool(getattr(args, "include_dsv41_all33", False)),
+    )
     if args.only_suites:
         keep_s = {x.strip() for x in args.only_suites.split(",") if x.strip()}
         suites = {k: v for k, v in suites.items() if k in keep_s}
@@ -711,8 +757,10 @@ def run_worker(args: argparse.Namespace) -> None:
                 ok = bool(grade_v4(sname, it, full_txt, thinking=thinking))
                 if ok:
                     n_pass += 1
+                qid = str(it.get("question_id") or it.get("task_id") or it.get("id") or i)
                 rows_out.append({
                     "i": i,
+                    "question_id": qid,
                     "passed": ok,
                     "tokens": ntok,
                     "finish": fin,
@@ -722,7 +770,7 @@ def run_worker(args: argparse.Namespace) -> None:
                 for r in rows_out:
                     rf.write(json.dumps(r) + "\n")
 
-            summary = {
+            summary: Dict[str, Any] = {
                 "arm": tag,
                 "suite": sname,
                 "T": 1 if args.control_t1 else int(args.num_passes),
@@ -737,6 +785,26 @@ def run_worker(args: argparse.Namespace) -> None:
                 "tok_per_sec": round(tot_gen_toks / max(wall_s, 1e-6), 1),
                 "trunc_pct": round(100.0 * n_len_trunc / max(1, len(items)), 2),
             }
+            if sname in ("livecodebench_v6", "lcb_dsv41_all33"):
+                by_q = {r["question_id"]: r for r in rows_out}
+                dsv_subs = {}
+                for sub_name, sub_ids in (
+                    ("all33", DSV41_ALL33_IDS),
+                    ("smoke4", DSV41_SMOKE4_IDS),
+                    ("lcb_v6_20", DSV41_LCB20_IDS),
+                    ("R13", DSV41_R13_IDS),
+                ):
+                    hits = [by_q[q] for q in sub_ids if q in by_q]
+                    if hits:
+                        p_sub = sum(1 for r in hits if r["passed"])
+                        dsv_subs[sub_name] = {
+                            "n": len(hits),
+                            "expected": len(sub_ids),
+                            "passed": p_sub,
+                            "acc_pct": round(100.0 * p_sub / len(hits), 2),
+                            "mean_tokens": round(sum(r["tokens"] for r in hits) / len(hits), 1),
+                        }
+                summary["dsv41_subsets"] = dsv_subs
             sum_path.write_text(json.dumps(summary, indent=2))
             print(f"[RESULT] {json.dumps(summary)}", flush=True)
             if hf_sync_repo:
@@ -780,6 +848,7 @@ def aggregate_scorecard(out_dir: Path, arm_order: Sequence[str]) -> dict:
         "agentic_state_planner",
         "humanevalfix_think",
         "livecodebench_v6",
+        "lcb_dsv41_all33",
         "aime_2024",
         "aime_2025",
         "humaneval_plus_direct",
@@ -825,6 +894,11 @@ def main() -> None:
     ap.add_argument("--v41-ckpt", required=False, default="")
     ap.add_argument("--out-dir", default="runs/v4_open_channel/eval_6arm")
     ap.add_argument("--think-cap", type=int, default=28672)
+    ap.add_argument(
+        "--include-dsv41-all33",
+        action="store_true",
+        help="Also run exact DeepSeek-V4.1 LCBv6 all33 protocol (temp=0, effort=high, max_tokens=32768) with smoke4/lcb20/R13 breakdown",
+    )
     ap.add_argument("--only-suites", default="")
     ap.add_argument("--only-arms", default="", help="Optional comma-separated subset of arm tags to run in this shard")
     ap.add_argument("--worker-order", default="w1,w2,w3", help="Execution order of worker groups (w1,w2,w3)")
@@ -924,6 +998,8 @@ def main() -> None:
         ]
         if args.only_suites:
             cmd.extend(["--only-suites", args.only_suites])
+        if args.include_dsv41_all33:
+            cmd.append("--include-dsv41-all33")
         cmd.extend(extra_flags)
         rc = subprocess.call(cmd, env=w_env, cwd="/tmp")
         if rc != 0:

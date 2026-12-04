@@ -107,3 +107,21 @@ Using our smart RunPod instance selector (`1× NVIDIA H100 80GB PCIe/SXM` @ `$2.
 | **Recommended R&D Budget (with 1 Tuning/Ablation Buffer)** | **`1× H100 80/94GB`** | **`<= 72 GB`** | **`~16 – 19 hrs`** | **`$45.00 – $60.00`** |
 
 > **Optional Zero-Cloud-SFT Alternative:** Because [qwen4_exp_mlx.py](../qwen4_exp_mlx.py) mmap-streams `ngram-table.safetensors` directly from SSD, `4`-bit MLX Stage 2 SFT can also run locally on a `96–128 GB` Apple Silicon Mac (`~38 GB` unified memory peak), reducing cloud spend to **`~$17–$25` total** (Stage 1 `vLLM` trace distillation + Stage 3 RLVR + Stage 4 `vLLM` evaluation on H100).
+
+---
+
+## 7. Unified Cross-Model Benchmark Matrix (`DeepSeek-V4.1` vs `Qwen3.8-27B` vs `Qwen4-35B-A3B`)
+
+To compare recurrent-depth scaling cleanly across **Looped DeepSeek-V4.1-Flash (`552B` / `32B` active)**, **Looped Qwen3.8-27B (`27B` dense)**, and **Looped Qwen4-35B-A3B (`35B` / `3.8B` active)**, [vllm_eval_v4_six_arm.py](../scripts/vllm_eval_v4_six_arm.py) (`--include-dsv41-all33`) now aligns both repositories' evaluation suites and `LiveCodeBench v6` subset IDs:
+
+| Benchmark / Subset | Items | Mode & Protocol | Looped DeepSeek-V4.1 (`R5-A@300`) | Looped Qwen3.8-27B (`v3.1` / `v4.1`) | Looped Qwen4-35B-A3B (`v4.1` Plan) |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **`LCBv6 all33`** *(union of `smoke4` + `lcb20` + `R13`)* | `33` | `high`, `temp=0.0`, `32k` cap | Stock FP `75.8%` (`25/33`) $\rightarrow$ `T=2` **`84.8%` (`28/33`)**; `1.75-bpw` `57.6%` $\rightarrow$ **`75.8%`** | `24/33` in `livecodebench_v6` + full `33/33` via `--include-dsv41-all33` | Full `33/33` via `--include-dsv41-all33` |
+| **`LCBv6 lcb_v6_20`** *(`8` Med + `12` Hard)* | `20` | `high`/`xhigh` thinking | Stock FP `75.0%` (`15/20`) $\rightarrow$ `T=2` **`80.0%` (`16/20`)** | **100% (`20/20`) already inside `livecodebench_v6`** (auto-sliced in `summary.json`) | Auto-sliced from `livecodebench_v6` & `lcb_dsv41_all33` |
+| **`LCBv6 R13` Hard** + **`smoke4`** | `13` / `4` | `high` thinking, `32k` cap | `R13`: Stock FP `61.5%` (`8/13`) $\rightarrow$ `T=2` **`84.6%` (`11/13`)**; `smoke4`: **`4/4` (`100%`)** | `8/13` in `livecodebench_v6`; full `13/13` + `4/4` via `--include-dsv41-all33` | Full `13/13` + `4/4` via `--include-dsv41-all33` |
+| **`LiveCodeBench v6` Stratified-60** | `60` | `xhigh` thinking, `28k` cap | `bench/lcb_v6_60.txt` (exact same `60` IDs) | Primary competitive-coding suite (`60/60`) | Primary competitive-coding suite (`60/60`) |
+| **`HumanEval+` (Direct) & `HumanEvalFix` (Think)** | `164` + `164` | Direct (`temp=0`) & Bugfix (`think`) | `HumanEval+` (`164`) + `MBPP+` (`200`) in `code514` NLL (`T=2` `-10–13%` over `d=1`) | Generative EvalPlus + `HumanEvalFix` across all arms | Generative EvalPlus + `HumanEvalFix` across all arms |
+| **`AIME 2024` & `AIME 2025`** | `30` + `30` | `xhigh` thinking, `\boxed{}` | Not yet run generatively (`GSM8K-direct` `300` + `MMLU-redux` `300` teacher-forced) | Generative `30 + 30` across all arms | Generative `30 + 30` across all arms |
+| **Tool-Calling & Stateful Agentic** | `120` + `80` | `BFCL v3` AST + Multi-step Simulator | Held-out DSML `nll_mask` (`100` trajectories) + external `55×2` live agent eval | Generative `BFCL v3` (`120`) + `Agentic State Planner` (`80`) | Generative `BFCL v3` (`120`) + `Agentic State Planner` (`80`) |
+| **Mandatory `d=1` Gate-Ablation Control** | All suites | Same LoRA, `1` pass, entry gates bypassed | `loop@1` / `loopanc` (`DSV41_LOOP_CONTROL_T1=1` / `DSV41_LOOP_ANCHOR_ONLY=1`) | `v41_d1_lora` (`VLLM_LOOPED_CONTROL_T1=1`) + `eval_state_gain_suite` | `v41_d1_lora` (`VLLM_LOOPED_CONTROL_T1=1`) + `eval_state_gain_suite` |
+
