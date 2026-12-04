@@ -212,6 +212,18 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
+        if f"{pfx}gamma" not in tensors:
+            hc_hidden = int(self.g_eff.numel())
+            eff_rank = int(self.mix_a_t.shape[1])
+            staged = {
+                "norm.weight": torch.ones(hc_hidden, dtype=torch.float32),
+                "mix_a_t": torch.zeros(hc_hidden, eff_rank, dtype=torch.float32),
+                "mix_b_t": torch.zeros(eff_rank, hc_hidden, dtype=torch.float32),
+                "g_eff": torch.zeros(hc_hidden, dtype=torch.float32),
+                "dk_eff": torch.zeros(hc_hidden, dtype=torch.float32),
+                "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
+            }
+            return _validate_staged_shapes(self, staged)
         g = tensors[f"{pfx}gamma"].float().clone()
         dk = tensors[f"{pfx}delta_kappa"].float().clone()
         if per_pass and f"{pfx}gamma_pass" in tensors:
@@ -397,6 +409,18 @@ class PreFoldedCrossPassMixer(nn.Module):
         delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
+        if f"{pfx}gamma" not in tensors:
+            hc_hidden = int(self.g_eff.numel())
+            eff_rank = int(self.mix_a_t.shape[1])
+            staged = {
+                "norm.weight": torch.ones(hc_hidden, dtype=torch.float32),
+                "mix_a_t": torch.zeros(hc_hidden, eff_rank, dtype=torch.float32),
+                "mix_b_t": torch.zeros(eff_rank, hc_hidden, dtype=torch.float32),
+                "g_eff": torch.zeros(hc_hidden, dtype=torch.float32),
+                "dk_eff": torch.zeros(hc_hidden, dtype=torch.float32),
+                "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
+            }
+            return _validate_staged_shapes(self, staged)
         g = tensors[f"{pfx}gamma"].float().clone()
         dk = tensors[f"{pfx}delta_kappa"].float().clone()
         if per_pass and f"{pfx}gamma_pass" in tensors:

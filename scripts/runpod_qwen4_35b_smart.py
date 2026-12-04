@@ -113,8 +113,8 @@ def main() -> None:
     ap.add_argument("--max-hours", type=float, default=8.5, help="Hard self-destruct ceiling")
     ap.add_argument("--skip-distill", action="store_true")
     ap.add_argument("--eval-only", action="store_true")
-    ap.add_argument("--only-arms", default="v41_t3_cd015,v41_d1_lora,stock_t1,v41_t2_cd020")
-    ap.add_argument("--worker-order", default="w3,w1,w2")
+    ap.add_argument("--only-arms", default="v41_t2,v41_t2_cd020,v41_t3,v41_t3_cd015,v41_d1_lora,stock_t1")
+    ap.add_argument("--worker-order", default="w2,w3,w1")
     ap.add_argument("--local-out", default="runs/qwen4_35b_v41")
     args = ap.parse_args()
 
@@ -216,8 +216,9 @@ if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; 
 if [ -r /proc/1/environ ]; then
   eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN|RUNPOD_API_KEY|RUNPOD_POD_ID)=' | sed 's/^/export /')" || true
 fi
-rm -rf /workspace/loopedqwen
+rm -rf /workspace/loopedqwen /workspace/loopedqwen-next
 git clone --depth 1 https://github.com/jasontitus/loopedqwen.git /workspace/loopedqwen
+git clone --depth 1 https://github.com/jasontitus/loopedqwen-next.git /workspace/loopedqwen-next
 mkdir -p /workspace/loopedqwen/tests /workspace/loopedqwen/runs/qwen4_35b_v41/eval_6arm /workspace/loopedqwen/data/qwen4_35b_traces /workspace/loopedqwen/data/v3_bugopt
 """
         assert ssh_run(host, port, init_cmd, timeout_s=180) == 0, "Failed cloning repo on Qwen4 pod"
@@ -353,7 +354,21 @@ for idx, lyr in enumerate(layers):
         print(f"  [oci-qwen4] layer {idx+1}/{len(layers)} ({sz_mb:.1f}MB): extracted {extracted} files", flush=True)
 """
 
-        distill_block = "" if (args.skip_distill or args.eval_only) else f"""
+        distill_block = "" if args.eval_only else (f"""
+echo "================ STAGE 1 (RESTORE): Restoring 4,298 Verified Qwen4-35B Traces from HF ================"
+python3 -c "
+import shutil
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename='{args.hf_out_prefix}/data/sft_verified_qwen4_35b.jsonl')
+dst = Path('data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl')
+dst.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(p, dst)
+n = sum(1 for ln in dst.read_text().splitlines() if ln.strip())
+print(f'[restore-traces] Restored {{n}} verified Qwen4-35B traces!')
+assert n >= 400, f'Expected >=400 verified traces, got {{n}}'
+"
+""" if args.skip_distill else f"""
 echo "================ STAGE 1: On-Policy Execution-Verified Qwen4-35B Trace Distillation ================"
 python3 -c "
 import shutil
@@ -396,111 +411,155 @@ print(f'[ZERO-CONTAMINATION-QWEN4-TRACES PASS] kept={{len(kept)}}, dropped={{dro
 assert len(kept) >= 400, f'Too few verified Qwen4 traces: {{len(kept)}}'
 "
 sync_hf_dir "data/qwen4_35b_traces" "{args.hf_out_prefix}/data"
-"""
+""")
 
         train_block = f"""
 echo "=== Downloading completed Qwen4-35B checkpoints from {args.hf_staging_repo}/{args.hf_out_prefix} ==="
-mkdir -p runs/qwen4_35b_v41/stage2_phase_b runs/qwen4_35b_v41/stage3_rlvr
+mkdir -p runs/qwen4_35b_v41/stage2_sft
 python3 -c "
 import shutil
 from huggingface_hub import hf_hub_download
-for sub, stem, dst in [
-    ('stage2_phase_b', 'ckpt_best', 'runs/qwen4_35b_v41/stage2_phase_b'),
-    ('stage3_rlvr', 'ckpt_final', 'runs/qwen4_35b_v41/stage3_rlvr'),
-]:
+for stem in ('ckpt_best_alesha_v3', 'ckpt_final_alesha_v3'):
     for ext in ('.safetensors', '.json'):
-        p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'{args.hf_out_prefix}/runs/{{sub}}/{{stem}}{{ext}}')
-        shutil.copy2(p, f'{{dst}}/{{stem}}{{ext}}')
+        p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'{args.hf_out_prefix}/runs/stage2_sft/{{stem}}{{ext}}')
+        shutil.copy2(p, f'runs/qwen4_35b_v41/stage2_sft/{{stem}}{{ext}}')
 "
-Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_phase_b/ckpt_best.safetensors"
-Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage3_rlvr/ckpt_final.safetensors"
+Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
+Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
 """ if args.eval_only else f"""
-echo "================ STAGE 2A: Streaming FP8 -> 4-bit MLX + SSD N-gram Sidecar + Frozen-LoRA Gate Opening ({args.steps_phase_a} steps) ================"
-python3 -u scripts/prepare_qwen4_35b_mlx.py \\
-  --src "{args.hf_model}" \\
-  --dst /workspace/qwen4_35b_mlx4bit
+echo "================ STAGE 2A: Tokenizing Stratified Qwen4-35B Rows + Building HBM Boundary-12 FP8 Anchors ================"
+MODEL_SNAP=$(python3 -c "from huggingface_hub import snapshot_download; print(snapshot_download('{args.hf_model}', local_files_only=True))")
+echo "[q4-snap] Resolved {args.hf_model} -> $MODEL_SNAP"
 
-VRAM_GB=$(python3 -c "import subprocess; print(int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.total','--format=csv,noheader,nounits'],text=True).splitlines()[0])//1024)")
-TRAIN_MEM_GB=$(python3 -c "v=$VRAM_GB; print(min(115, max(72, v-6)))")
-SFT_SEQ_LEN=$(python3 -c "v=$VRAM_GB; print(4096 if v >= 86 else 3584)")
-echo "[q4-sizing] VRAM_GB=${{VRAM_GB}}GB -> TRAIN_MEM_GB=${{TRAIN_MEM_GB}}GB, SFT_SEQ_LEN=${{SFT_SEQ_LEN}}"
+python3 -u -c "
+import json, random
+from pathlib import Path
+from qwen4_chat_utils import load_tokenizer_safe, render_chat_ids, encode_text_with_specials
 
-python3 -u scripts/train_flash_loop.py \\
-  --model /workspace/qwen4_35b_mlx4bit \\
-  --code-data data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl \\
-  --cot-ret data/gsm8k_train.parquet \\
-  --ext-coding-frac 0.90 --drop-truncated --respect-item-thinking --match-effort-to-len \\
-  --delta-rms-match --freeze-lora-steps {args.steps_phase_a} \\
-  --steps {args.steps_phase_a} --grad-accum 4 --seq-len "$SFT_SEQ_LEN" --delta-chunk-size 64 \\
-  --gate-lr 2.0e-3 --lr 2.0e-4 --lora-lr 2.0e-5 \\
-  --lam-kl 0.14 --kl-on-all --lam-mtp 0.0 --lam-stop 0.0 \\
-  --lam-margin 0.0 --lam-prog 0.0 \\
-  --t2-prob 0.40 --max-train-passes 3 \\
-  --val-every 75 --val-n 20 --ckpt-every 75 --memory-limit-gb "$TRAIN_MEM_GB" \\
-  --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_staging_repo} {args.hf_out_prefix}/runs/stage2_phase_a" \\
-  --out runs/qwen4_35b_v41/stage2_phase_a
-sync_hf_dir "runs/qwen4_35b_v41/stage2_phase_a" "{args.hf_out_prefix}/runs/stage2_phase_a"
+tok = load_tokenizer_safe('$MODEL_SNAP', local_files_only=True)
+src = Path('data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl')
+raw_items = [json.loads(ln) for ln in src.read_text().splitlines() if ln.strip()]
+rng = random.Random(42)
+rng.shuffle(raw_items)
 
-if [ -f runs/qwen4_35b_v41/stage2_phase_a/ckpt_best.safetensors ]; then
-  Q4_PHASE_A_CKPT="runs/qwen4_35b_v41/stage2_phase_a/ckpt_best.safetensors"
+def _elide_clauses(text: str, frac: float = 0.22) -> str:
+    paras = [p for p in text.split('\\n\\n') if p.strip()]
+    if len(paras) <= 4:
+        return text
+    keep = [paras[0]]
+    for mid in paras[1:-2]:
+        if rng.random() >= frac:
+            keep.append(mid)
+    keep.extend(paras[-2:])
+    return '\\n\\n'.join(keep)
+
+by_bucket = {{'think': [], 'direct': []}}
+for r in raw_items:
+    m = 'think' if (r.get('mode') == 'think' and (r.get('reasoning') or '').strip()) else 'direct'
+    by_bucket[m].append(r)
+
+selected = by_bucket['think'][:1220] + by_bucket['direct'][:380]
+rng.shuffle(selected)
+
+out_rows = []
+for idx, r in enumerate(selected):
+    use_think = bool(r.get('mode') == 'think' and (r.get('reasoning') or '').strip())
+    reas = (r.get('reasoning') or '').strip()
+    ans = (r.get('answer') or '').strip()
+    if not ans:
+        continue
+    if idx < 48:
+        bkt = 'val'
+    elif idx < 328:
+        bkt = 'ret'
+    else:
+        bkt = 'sup'
+    if bkt == 'sup' and use_think and rng.random() < 0.20:
+        reas = _elide_clauses(reas, 0.22)
+    r_toks = len(encode_text_with_specials(tok, reas, allow_special=False)) if use_think else 0
+    eff = ('low' if r_toks < 2048 else ('high' if r_toks < 8192 else 'xhigh')) if use_think else 'off'
+    p_ids = render_chat_ids(
+        tok,
+        [{{'role': 'user', 'content': r['prompt']}}],
+        add_generation_prompt=True,
+        enable_thinking=use_think,
+        reasoning_effort=eff,
+    )
+    if use_think:
+        # Check whether p_ids already ends inside <think> (248068)
+        prefix_think = '' if (248068 in p_ids[-6:]) else '<think>\\n'
+        comp_txt = f'{{prefix_think}}{{reas}}\\n</think>\\n\\n{{ans}}<|im_end|>\\n'
+    else:
+        comp_txt = f'{{ans}}<|im_end|>\\n'
+    c_ids = encode_text_with_specials(tok, comp_txt, allow_special=True)
+    full_ids = p_ids + c_ids
+    if len(full_ids) > 8192 or len(c_ids) < 8:
+        continue
+    out_rows.append({{
+        'row_id': f'q4_{{idx:04d}}_{{r.get(\"id\",\"item\")}}',
+        'input_ids': full_ids,
+        'prompt_len': len(p_ids),
+        'effort': eff,
+        'bucket': bkt,
+    }})
+
+dst_rows = Path('/workspace/qwen4_35b_rows.jsonl')
+dst_rows.write_text(''.join(json.dumps(x) + '\\n' for x in out_rows))
+cnts = {{b: sum(1 for x in out_rows if x['bucket'] == b) for b in ('sup', 'ret', 'val')}}
+tot_t = sum(len(x['input_ids']) for x in out_rows)
+print(f'[q4-rows] Wrote {{len(out_rows)}} rows ({{tot_t:,}} tokens) -> buckets={{cnts}}')
+assert cnts['val'] >= 20 and cnts['sup'] >= 400, f'Bad row split: {{cnts}}'
+"
+
+PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
+/opt/vllm/bin/vllm-python -u /workspace/loopedqwen-next/scripts/produce_fp8_anchors.py \\
+  --model-path "$MODEL_SNAP" \\
+  --rows-jsonl /workspace/qwen4_35b_rows.jsonl \\
+  --anchor-store /workspace/anchors_qwen4_b12 \\
+  --core-start 12 \\
+  --max-seq-len 8192
+
+echo "================ STAGE 2B: Native PyTorch/Triton FP8 Open-Channel v4 SFT (L12..27, mixers 15/19/23/27, coda_lora=4 -> L32..39 frozen) ================"
+mkdir -p runs/qwen4_35b_v41/stage2_sft runs/qwen4_35b_v41/hibana_sidecars
+PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
+/opt/vllm/bin/vllm-python -u /workspace/loopedqwen-next/scripts/train_fp8_sft.py \\
+  --model-path "$MODEL_SNAP" \\
+  --anchor-store /workspace/anchors_qwen4_b12 \\
+  --out-dir runs/qwen4_35b_v41/stage2_sft \\
+  --core-start 12 --core-end 28 \\
+  --mixer-layers 15,19,23,27 --mixer-source core_exit \\
+  --coda-lora-layers 4 --gate-lora-rank 16 \\
+  --delta-rms-match --freeze-lora-steps 90 --steps 360 \\
+  --pack-len 8192 --grad-accum 4 \\
+  --lr 1.0e-4 --lora-lr 2.5e-5 --gate-lr-mult 12.0 --warmup-steps 20 \\
+  --anchor-dropout 0.20 --lam-kl 0.18 --lam-stop 0.04 --ret-frac 0.22 \\
+  --train-passes 2,3 --pin-layers all \\
+  --eval-every 45 --abort-check-step 90 --abort-min-loop-gain 0.002
+
+if [ -f runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors ]; then
+  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
+  Q4_BEST_V1="runs/qwen4_35b_v41/stage2_sft/ckpt_best.safetensors"
 else
-  Q4_PHASE_A_CKPT="runs/qwen4_35b_v41/stage2_phase_a/ckpt_{args.steps_phase_a}.safetensors"
+  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
+  Q4_BEST_V1="runs/qwen4_35b_v41/stage2_sft/ckpt_final.safetensors"
 fi
+Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
 
-echo "================ STAGE 2B: Progressive Open-Channel Joint SFT + Qwen4MoeMTP ({args.steps_phase_b} steps, T=3<T=2<d=1) ================"
-python3 -u scripts/train_flash_loop.py \\
-  --model /workspace/qwen4_35b_mlx4bit \\
-  --resume "$Q4_PHASE_A_CKPT" \\
-  --mtp-weights /workspace/qwen4_35b_mlx4bit/model-mtp.safetensors \\
-  --mtp-lora-rank 16 \\
-  --code-data data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl \\
-  --cot-ret data/gsm8k_train.parquet \\
-  --ext-coding-frac 0.92 --drop-truncated --respect-item-thinking --match-effort-to-len \\
-  --delta-rms-match --freeze-lora-steps 0 --anchor-dropout 0.20 \\
-  --lam-margin 0.35 --state-margin 0.025 \\
-  --lam-prog 0.45 --prog-margin 0.012 \\
-  --elide-think-prob 0.35 --elide-think-frac 0.20 \\
-  --steps {args.steps_phase_b} --grad-accum 4 --seq-len "$SFT_SEQ_LEN" --delta-chunk-size 64 \\
-  --gate-lr 4.0e-4 --lr 1.2e-4 --lora-lr 2.0e-5 \\
-  --lam-kl 0.14 --kl-on-all --lam-mtp 0.12 --lam-stop 0.0 \\
-  --t2-prob 0.35 --max-train-passes 3 \\
-  --val-every 150 --val-n 24 --ckpt-every 150 --memory-limit-gb "$TRAIN_MEM_GB" \\
-  --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_staging_repo} {args.hf_out_prefix}/runs/stage2_phase_b" \\
-  --out runs/qwen4_35b_v41/stage2_phase_b
-sync_hf_dir "runs/qwen4_35b_v41/stage2_phase_b" "{args.hf_out_prefix}/runs/stage2_phase_b"
+echo "================ STAGE 3: Exporting & Verifying Day-0 Hibana v4 Sidecars (qwen4_35b_t2 & qwen4_35b_t3) ================"
+for TP in 2 3; do
+  PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
+  /opt/vllm/bin/vllm-python /workspace/loopedqwen-next/scripts/export_mlx_serve_loop.py \\
+    --ckpt "$Q4_BEST_V1" \\
+    --out-dir "runs/qwen4_35b_v41/hibana_sidecars/qwen4_35b_t${{TP}}" \\
+    --num-passes "$TP" \\
+    --cd-omega 0.0 \\
+    --cd-ref first
+  python3 /workspace/loopedqwen-next/scripts/check_loop_sidecar.py "runs/qwen4_35b_v41/hibana_sidecars/qwen4_35b_t${{TP}}"
+done
 
-if [ -f runs/qwen4_35b_v41/stage2_phase_b/ckpt_best.safetensors ]; then
-  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_phase_b/ckpt_best.safetensors"
-else
-  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_phase_b/ckpt_{args.steps_phase_b}.safetensors"
-fi
-
-echo "================ STAGE 3: Multi-Domain Progressive Contrastive GSPO RLVR ({args.rlvr_prompts} prompts, {args.steps_rlvr} steps) ================"
-python3 -u scripts/train_v3_rlvr.py \\
-  --phase all \\
-  --vllm-python /opt/vllm/bin/vllm-python \\
-  --model "{args.hf_model}" \\
-  --mlx-model /workspace/qwen4_35b_mlx4bit \\
-  --resume "$Q4_SFT_BEST" \\
-  --mtp-weights /workspace/qwen4_35b_mlx4bit/model-mtp.safetensors \\
-  --rlvr-pool data/v3_bugopt/rlvr_pool.jsonl \\
-  --cot-ret data/gsm8k_train.parquet \\
-  --num-prompts {args.rlvr_prompts} \\
-  --group-size 6 \\
-  --t2-prob 0.38 \\
-  --multi-domain \\
-  --contrast-control-t1 \\
-  --contrast-t2 \\
-  --steps {args.steps_rlvr} \\
-  --seq-len "$SFT_SEQ_LEN" \\
-  --gate-lr 6e-5 --lr 3.5e-5 --lora-lr 5e-6 \\
-  --lam-kl 0.14 --lam-mtp 0.10 \\
-  --memory-limit-gb "$TRAIN_MEM_GB" \\
-  --ckpt-every 75 \\
-  --post-ckpt-cmd "python3 scripts/sync_ckpt_hf.py {{ckpt}} {args.hf_staging_repo} {args.hf_out_prefix}/runs/stage3_rlvr" \\
-  --out runs/qwen4_35b_v41/stage3_rlvr
-sync_hf_dir "runs/qwen4_35b_v41/stage3_rlvr" "{args.hf_out_prefix}/runs/stage3_rlvr"
-Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage3_rlvr/ckpt_final.safetensors"
+sync_hf_dir "runs/qwen4_35b_v41/stage2_sft" "{args.hf_out_prefix}/runs/stage2_sft"
+sync_hf_dir "runs/qwen4_35b_v41/hibana_sidecars" "{args.hf_out_prefix}/runs/hibana_sidecars"
+rm -rf /workspace/anchors_qwen4_b12 /workspace/qwen4_35b_rows.jsonl
 """
 
         remote_script = f"""#!/usr/bin/env bash
@@ -620,13 +679,16 @@ for pkg_spec in "hf_transfer:hf_transfer" "pyarrow:pyarrow" "tiktoken:tiktoken" 
   fi
 done
 
+uv pip install --python /opt/vllm/bin/python --no-deps einops flash-linear-attention || true
 uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
 python3 -m unittest tests/test_qwen4_35b_loop.py
-/opt/vllm/bin/vllm-python -c "
+PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" /opt/vllm/bin/vllm-python -c "
 import torch
 assert torch.cuda.is_available(), 'torch.cuda not available in /opt/vllm'
 _x = torch.randn(64, 64, device='cuda', dtype=torch.bfloat16) @ torch.randn(64, 64, device='cuda', dtype=torch.bfloat16)
 torch.cuda.synchronize()
+from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpTextModel
+from looped_qwen_next.model import LoopedQwen4Exp
 import vllm.models.qwen4_exp.nvidia.model as vq4_nv
 from vllm.plugins import load_general_plugins
 from vllm import ModelRegistry
@@ -638,7 +700,7 @@ from vllm_looped_qwen38.modeling_looped_qwen4_exp import (
     LoopedQwen4MoeForCausalLM,
     LoopedQwen4MoeForConditionalGeneration,
 )
-print(f'[QWEN4-VLLM-PLUGIN-GATE PASS] Python 3.14 + torch={{torch.__version__}} + {{LoopedQwen4MoeForCausalLM.__name__}} bound onto {{vq4_nv.__name__}}!')
+print(f'[QWEN4-VLLM-AND-TRAINER-GATE PASS] Python 3.14 + torch={{torch.__version__}} + {{Qwen4ExpTextModel.__name__}} + {{LoopedQwen4MoeForCausalLM.__name__}}!')
 "
 
 echo "=== Pre-fetching Qwen4-35B-A3B-FP8 + scrubbed prompt pools ==="

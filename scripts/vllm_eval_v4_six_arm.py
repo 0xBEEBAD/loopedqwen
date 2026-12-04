@@ -982,10 +982,11 @@ def main() -> None:
         t2_arms = [s for s in t2_arms if s.split("|", 1)[0] in keep_arms]
         t3_arms = [s for s in t3_arms if s.split("|", 1)[0] in keep_arms]
 
+    w3_cd_ref = "first" if "qwen4" in str(args.model).lower() else "prev"
     job_map = {
-        "w1": ("w1_T1_ctrl1", t1_arms, ["--control-t1", "--num-passes", "1", "--arms", ";".join(t1_arms)], "Worker-1 (64L Single-Pass Arms)"),
-        "w2": ("w2_T2_ctrl0", t2_arms, ["--num-passes", "2", "--cd-ref", "first", "--arms", ";".join(t2_arms)], "Worker-2 (80L Looped T=2 Arms)"),
-        "w3": ("w3_T3_ctrl0", t3_arms, ["--num-passes", "3", "--cd-ref", "prev", "--arms", ";".join(t3_arms)], "Worker-3 (96L Looped T=3 Arms)"),
+        "w1": ("w1_T1_ctrl1", t1_arms, ["--control-t1", "--num-passes", "1", "--arms", ";".join(t1_arms)], "Worker-1 (Single-Pass Arms)"),
+        "w2": ("w2_T2_ctrl0", t2_arms, ["--num-passes", "2", "--cd-ref", "first", "--arms", ";".join(t2_arms)], "Worker-2 (Looped T=2 Arms)"),
+        "w3": ("w3_T3_ctrl0", t3_arms, ["--num-passes", "3", "--cd-ref", w3_cd_ref, "--arms", ";".join(t3_arms)], f"Worker-3 (Looped T=3 Arms, cd_ref={w3_cd_ref})"),
     }
     req_order = [k.strip() for k in args.worker_order.split(",") if k.strip() in job_map]
     worker_jobs = [(job_map[k][0], job_map[k][2], job_map[k][3]) for k in req_order if job_map[k][1]]
