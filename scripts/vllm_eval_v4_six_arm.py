@@ -761,7 +761,7 @@ def run_worker(args: argparse.Namespace) -> None:
                     if (thinking and not raw_txt.lstrip().startswith("<think>"))
                     else raw_txt
                 )
-                ok = bool(grade_v4(sname, it, full_txt, thinking=thinking))
+                ok = (fin == "stop") and bool(grade_v4(sname, it, full_txt, thinking=thinking))
                 if ok:
                     n_pass += 1
                 qid = str(it.get("question_id") or it.get("task_id") or it.get("id") or i)

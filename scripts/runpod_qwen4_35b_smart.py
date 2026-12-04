@@ -238,6 +238,7 @@ mkdir -p /workspace/loopedqwen/tests /workspace/loopedqwen/runs/qwen4_35b_v41/ev
             "vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen4_exp.py",
             "vllm_looped_qwen38/vllm_looped_qwen38/worker_ext.py",
             "scripts/prepare_qwen4_35b_mlx.py",
+            "scripts/build_qwen4_anchor_rows.py",
             "scripts/distill_qwen4_35b_traces.py",
             "scripts/train_flash_loop.py",
             "scripts/train_v3_rlvr.py",
@@ -431,85 +432,11 @@ echo "================ STAGE 2A: Tokenizing Stratified Qwen4-35B Rows + Building
 MODEL_SNAP=$(python3 -c "from huggingface_hub import snapshot_download; print(snapshot_download('{args.hf_model}', local_files_only=True))")
 echo "[q4-snap] Resolved {args.hf_model} -> $MODEL_SNAP"
 
-python3 -u -c "
-import json, random
-from pathlib import Path
-from qwen4_chat_utils import load_tokenizer_safe, render_chat_ids, encode_text_with_specials
-
-tok = load_tokenizer_safe('$MODEL_SNAP', local_files_only=True)
-src = Path('data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl')
-raw_items = [json.loads(ln) for ln in src.read_text().splitlines() if ln.strip()]
-rng = random.Random(42)
-rng.shuffle(raw_items)
-
-def _elide_clauses(text: str, frac: float = 0.22) -> str:
-    paras = [p for p in text.split('\\n\\n') if p.strip()]
-    if len(paras) <= 4:
-        return text
-    keep = [paras[0]]
-    for mid in paras[1:-2]:
-        if rng.random() >= frac:
-            keep.append(mid)
-    keep.extend(paras[-2:])
-    return '\\n\\n'.join(keep)
-
-by_bucket = {{'think': [], 'direct': []}}
-for r in raw_items:
-    m = 'think' if (r.get('mode') == 'think' and (r.get('reasoning') or '').strip()) else 'direct'
-    by_bucket[m].append(r)
-
-selected = by_bucket['think'][:1220] + by_bucket['direct'][:380]
-rng.shuffle(selected)
-
-out_rows = []
-for idx, r in enumerate(selected):
-    use_think = bool(r.get('mode') == 'think' and (r.get('reasoning') or '').strip())
-    reas = (r.get('reasoning') or '').strip()
-    ans = (r.get('answer') or '').strip()
-    if not ans:
-        continue
-    if idx < 48:
-        bkt = 'val'
-    elif idx < 328:
-        bkt = 'ret'
-    else:
-        bkt = 'sup'
-    if bkt == 'sup' and use_think and rng.random() < 0.20:
-        reas = _elide_clauses(reas, 0.22)
-    r_toks = len(encode_text_with_specials(tok, reas, allow_special=False)) if use_think else 0
-    eff = ('low' if r_toks < 2048 else ('high' if r_toks < 8192 else 'xhigh')) if use_think else 'off'
-    p_ids = render_chat_ids(
-        tok,
-        [{{'role': 'user', 'content': r['prompt']}}],
-        add_generation_prompt=True,
-        enable_thinking=use_think,
-        reasoning_effort=eff,
-    )
-    if use_think:
-        # Check whether p_ids already ends inside <think> (248068)
-        prefix_think = '' if (248068 in p_ids[-6:]) else '<think>\\n'
-        comp_txt = f'{{prefix_think}}{{reas}}\\n</think>\\n\\n{{ans}}<|im_end|>\\n'
-    else:
-        comp_txt = f'{{ans}}<|im_end|>\\n'
-    c_ids = encode_text_with_specials(tok, comp_txt, allow_special=True)
-    full_ids = p_ids + c_ids
-    if len(full_ids) > 8192 or len(c_ids) < 8:
-        continue
-    out_rows.append({{
-        'row_id': f'q4_{{idx:04d}}_{{r.get(\"id\",\"item\")}}',
-        'input_ids': full_ids,
-        'prompt_len': len(p_ids),
-        'effort': eff,
-        'bucket': bkt,
-    }})
-
-dst_rows = Path('/workspace/qwen4_35b_rows.jsonl')
-dst_rows.write_text(''.join(json.dumps(x) + '\\n' for x in out_rows))
-cnts = {{b: sum(1 for x in out_rows if x['bucket'] == b) for b in ('sup', 'ret', 'val')}}
-tot_t = sum(len(x['input_ids']) for x in out_rows)
-print(f'[q4-rows] Wrote {{len(out_rows)}} rows ({{tot_t:,}} tokens) -> buckets={{cnts}}')
-assert cnts['val'] >= 20 and cnts['sup'] >= 400, f'Bad row split: {{cnts}}'
-"
+/opt/vllm/bin/vllm-python -u scripts/build_qwen4_anchor_rows.py \\
+  --model-path "$MODEL_SNAP" \\
+  --traces-jsonl data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl \\
+  --out-jsonl /workspace/qwen4_35b_rows.jsonl \\
+  --max-seq-len 8192
 
 PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
 /opt/vllm/bin/vllm-python -u /workspace/loopedqwen-next/scripts/produce_fp8_anchors.py \\
@@ -519,7 +446,7 @@ PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONP
   --core-start 12 \\
   --max-seq-len 8192
 
-echo "================ STAGE 2B: Native PyTorch/Triton FP8 Open-Channel v4 SFT (L12..27, mixers 15/19/23/27, coda_lora=4 -> L32..39 frozen) ================"
+echo "================ STAGE 2B: Native PyTorch/Triton FP8 Open-Channel v4 SFT (L12..27, mixers 15/19/23/27, coda_lora=8 -> L36..39 frozen) ================"
 mkdir -p runs/qwen4_35b_v41/stage2_sft runs/qwen4_35b_v41/hibana_sidecars
 PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
 /opt/vllm/bin/vllm-python -u /workspace/loopedqwen-next/scripts/train_fp8_sft.py \\
@@ -528,7 +455,7 @@ PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONP
   --out-dir runs/qwen4_35b_v41/stage2_sft \\
   --core-start 12 --core-end 28 \\
   --mixer-layers 15,19,23,27 --mixer-source core_exit \\
-  --coda-lora-layers 4 --gate-lora-rank 16 \\
+  --coda-lora-layers 8 --gate-lora-rank 16 \\
   --delta-rms-match --freeze-lora-steps 90 --steps 360 \\
   --pack-len 8192 --grad-accum 4 \\
   --lr 1.0e-4 --lora-lr 2.5e-5 --gate-lr-mult 12.0 --warmup-steps 20 \\
@@ -543,7 +470,6 @@ else
   Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
   Q4_BEST_V1="runs/qwen4_35b_v41/stage2_sft/ckpt_final.safetensors"
 fi
-Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
 
 echo "================ STAGE 3: Exporting & Verifying Day-0 Hibana v4 Sidecars (qwen4_35b_t2 & qwen4_35b_t3) ================"
 for TP in 2 3; do
@@ -729,13 +655,12 @@ python3 -u scripts/verify_zero_contamination.py --cache-dir runs/qwen4_35b_v41/e
 {distill_block}
 {train_block}
 
-echo "================ STAGE 4: Paired 4-Arm vLLM Evaluation (T=3+CD vs d=1 vs Stock vs T=2+CD + LCBv6 all33) ================"
+echo "================ STAGE 4: Paired 6-Arm vLLM Evaluation (T=3+CD vs T=3 vs T=2+CD vs T=2 vs d=1 vs Stock + LCBv6 all33) ================"
 export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
 export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
 /opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
   --model "{args.hf_model}" \\
-  --v41-sft-ckpt "$Q4_SFT_BEST" \\
-  --v41-ckpt "$Q4_FINAL_CKPT" \\
+  --v41-ckpt "$Q4_SFT_BEST" \\
   --think-cap 32768 \\
   --include-dsv41-all33 \\
   --only-arms "{args.only_arms}" \\
