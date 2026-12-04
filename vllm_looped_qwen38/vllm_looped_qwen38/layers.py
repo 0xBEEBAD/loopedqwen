@@ -198,6 +198,7 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         self.register_buffer("g_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("dk_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("rms_flag", torch.zeros(1, dtype=torch.float32))
+        self.has_mixer_slot: Optional[bool] = None
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -212,6 +213,8 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
+        if self.has_mixer_slot is None:
+            self.has_mixer_slot = (f"{pfx}gamma" in tensors)
         if f"{pfx}gamma" not in tensors:
             hc_hidden = int(self.g_eff.numel())
             eff_rank = int(self.mix_a_t.shape[1])

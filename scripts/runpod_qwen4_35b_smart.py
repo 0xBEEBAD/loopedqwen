@@ -57,6 +57,7 @@ def create_qwen4_pod(
     hf_token: str,
     gh_token: str,
     ssh_pub: str,
+    pod_name: str = "loopedqwen4-35b-train",
 ) -> str:
     env = [
         {"key": "PUBLIC_KEY", "value": ssh_pub},
@@ -84,7 +85,7 @@ def create_qwen4_pod(
             "minVcpuCount": 8,
             "minMemoryInGb": 96,
             "gpuTypeId": gpu_type,
-            "name": "loopedqwen4-35b-train",
+            "name": pod_name,
             "imageName": image,
             "ports": "22/tcp",
             "volumeMountPath": "/workspace",
@@ -113,6 +114,9 @@ def main() -> None:
     ap.add_argument("--max-hours", type=float, default=8.5, help="Hard self-destruct ceiling")
     ap.add_argument("--skip-distill", action="store_true")
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--wait-for-hf-ckpt", action="store_true", help="Run stock_t1 immediately (if requested), then poll HF for stage2_sft checkpoint before remaining arms")
+    ap.add_argument("--upgrade-live-pod", default="", help="host:port of live training pod to hot-upgrade with fla-core + 240-step SFT + w3 shard")
+    ap.add_argument("--pod-name", default="loopedqwen4-35b-train")
     ap.add_argument("--only-arms", default="v41_t2,v41_t2_cd020,v41_t3,v41_t3_cd015,v41_d1_lora,stock_t1")
     ap.add_argument("--worker-order", default="w2,w3,w1")
     ap.add_argument("--local-out", default="runs/qwen4_35b_v41")
@@ -125,6 +129,180 @@ def main() -> None:
 
     local_out = ROOT / args.local_out
     local_out.mkdir(parents=True, exist_ok=True)
+
+    if args.upgrade_live_pod:
+        u_host, u_port_s = args.upgrade_live_pod.split(":", 1)
+        u_port = int(u_port_s)
+        for up_rel in (
+            "scripts/vllm_eval_v4_six_arm.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/layers.py",
+            "vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen4_exp.py",
+        ):
+            assert scp_to(u_host, u_port, str(ROOT / up_rel), f"/workspace/loopedqwen/{up_rel}") == 0
+        fast_sft_w3 = f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ -f /etc/rp_environment ]; then set -a; source /etc/rp_environment; set +a; fi
+export HF_HUB_ENABLE_HF_TRANSFER=1
+export HF_XET_HIGH_PERFORMANCE=1
+export HF_HOME=/workspace/.cache/huggingface
+export PYTHONPATH="/workspace/loopedqwen/vllm_looped_qwen38:/workspace/loopedqwen:${{PYTHONPATH:-}}"
+if [ -r /proc/1/environ ]; then
+  eval "$(tr '\\0' '\\n' < /proc/1/environ | grep -E '^(GITHUB_TOKEN|HF_TOKEN|RUNPOD_API_KEY|RUNPOD_POD_ID)=' | sed 's/^/export /')" || true
+fi
+
+sync_hf_dir() {{
+  local subdir="$1"
+  local remote_path="$2"
+  python3 -c "
+import time
+from pathlib import Path
+from huggingface_hub import HfApi
+api = HfApi()
+d = Path('/workspace/loopedqwen') / '$subdir'
+if d.exists():
+    for attempt in range(3):
+        try:
+            api.upload_folder(
+                folder_path=str(d),
+                path_in_repo='$remote_path',
+                repo_id='{args.hf_staging_repo}',
+                ignore_patterns=['_*', '*_bench_cache*', '*_tmp_vllm*'],
+            )
+            break
+        except Exception as e:
+            print(f'[sync_hf_dir retry {{attempt+1}}]', e)
+            time.sleep(5 * (attempt + 1))
+" || true
+}}
+
+self_terminate() {{
+  local ec=$?
+  echo "$ec" > /workspace/qwen4_pipeline.rc
+  echo "[q4-pod] Exiting ($ec). Uploading final logs/checkpoints & self-terminating pod ${{RUNPOD_POD_ID}}..."
+  sync_hf_dir "runs/qwen4_35b_v41" "{args.hf_out_prefix}/runs"
+  python3 -c "
+import os, json, urllib.request
+from pathlib import Path
+try:
+    from huggingface_hub import HfApi
+    lp = Path('/workspace/qwen4_pipeline.log')
+    if lp.exists():
+        HfApi().upload_file(path_or_fileobj=str(lp), path_in_repo='{args.hf_out_prefix}/qwen4_pipeline.log', repo_id='{args.hf_staging_repo}')
+except Exception as e:
+    print('log upload warn:', e)
+key = os.environ.get('RUNPOD_API_KEY', '')
+pid = os.environ.get('RUNPOD_POD_ID', '')
+if key and pid:
+    req = urllib.request.Request(
+        f'https://api.runpod.io/graphql?api_key={{key}}',
+        data=json.dumps({{'query': 'mutation(\\$id: String!) {{ podTerminate(input: {{podId: \\$id}}) }}', 'variables': {{'id': pid}}}}).encode(),
+        headers={{'Content-Type': 'application/json', 'User-Agent': 'qwen4-progressive-self-terminate'}},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=20).read()
+        print('[q4-pod] Self-terminated pod', pid)
+    except Exception as e:
+        print('[q4-pod] Self-terminate error:', e)
+" || true
+}}
+trap 'exit 143' TERM INT
+trap self_terminate EXIT
+
+cd /workspace/loopedqwen
+export PATH="$HOME/.local/bin:/usr/local/bin:/workspace/uvbin:$PATH"
+if ! command -v uv >/dev/null 2>&1; then
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+export UV_CACHE_DIR=/workspace/.uv_cache
+export UV_LINK_MODE=copy
+
+echo "================ HOT-UPGRADE: Installing Triton fla-core + Updated vLLM Plugin + Restarting Fast 240-Step SFT + Worker-3 (T=3) Shard ================"
+uv pip install --python /opt/vllm/bin/python --no-deps --reinstall /workspace/loopedqwen/vllm_looped_qwen38
+uv pip install --python /opt/vllm/bin/python --no-deps --reinstall "fla-core" "flash-linear-attention" || uv pip install --python /opt/vllm/bin/python --no-deps --reinstall "fla-core==0.4.0" "flash-linear-attention==0.4.0" || true
+/opt/vllm/bin/vllm-python -c "
+import torch
+from transformers.models.qwen4_exp.modeling_qwen4_exp import torch_chunk_gated_delta_rule
+q=torch.randn(1,64,2,16,device='cuda',dtype=torch.bfloat16)
+k=torch.randn(1,64,2,16,device='cuda',dtype=torch.bfloat16)
+v=torch.randn(1,64,4,16,device='cuda',dtype=torch.bfloat16)
+g=torch.randn(1,64,4,device='cuda',dtype=torch.float32)*-0.1
+b=torch.sigmoid(torch.randn(1,64,4,device='cuda',dtype=torch.bfloat16))
+out,_=torch_chunk_gated_delta_rule(q,k,v,g=g,beta=b)
+torch.cuda.synchronize()
+print('[FLA-KERNEL-CHECK] chunk_gated_delta_rule OK:', out.shape)
+"
+
+MODEL_SNAP=$(python3 -c "from huggingface_hub import snapshot_download; print(snapshot_download('{args.hf_model}', local_files_only=True))")
+rm -rf runs/qwen4_35b_v41/stage2_sft runs/qwen4_35b_v41/hibana_sidecars
+mkdir -p runs/qwen4_35b_v41/stage2_sft runs/qwen4_35b_v41/hibana_sidecars
+
+PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
+/opt/vllm/bin/vllm-python -u /workspace/loopedqwen-next/scripts/train_fp8_sft.py \\
+  --model-path "$MODEL_SNAP" \\
+  --anchor-store /workspace/anchors_qwen4_b12 \\
+  --out-dir runs/qwen4_35b_v41/stage2_sft \\
+  --core-start 12 --core-end 28 \\
+  --mixer-layers 15,19,23,27 --mixer-source core_exit \\
+  --coda-lora-layers 8 --gate-lora-rank 16 \\
+  --delta-rms-match --freeze-lora-steps 60 --steps 240 \\
+  --pack-len 8192 --grad-accum 4 \\
+  --lr 1.0e-4 --lora-lr 2.5e-5 --gate-lr-mult 12.0 --warmup-steps 15 \\
+  --anchor-dropout 0.20 --lam-kl 0.18 --lam-stop 0.04 --ret-frac 0.22 \\
+  --train-passes 2,3 --pin-layers all \\
+  --eval-every 40 --abort-check-step 60 --abort-min-loop-gain 0.001
+
+if [ -f runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors ]; then
+  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
+  Q4_BEST_V1="runs/qwen4_35b_v41/stage2_sft/ckpt_best.safetensors"
+else
+  Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
+  Q4_BEST_V1="runs/qwen4_35b_v41/stage2_sft/ckpt_final.safetensors"
+fi
+
+echo "================ STAGE 3: Exporting & Verifying Day-0 Hibana v4 Sidecars (qwen4_35b_t2 & qwen4_35b_t3) ================"
+for TP in 2 3; do
+  PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" \\
+  /opt/vllm/bin/vllm-python /workspace/loopedqwen-next/scripts/export_mlx_serve_loop.py \\
+    --ckpt "$Q4_BEST_V1" \\
+    --out-dir "runs/qwen4_35b_v41/hibana_sidecars/qwen4_35b_t${{TP}}" \\
+    --num-passes "$TP" \\
+    --cd-omega 0.0 \\
+    --cd-ref first
+  python3 /workspace/loopedqwen-next/scripts/check_loop_sidecar.py "runs/qwen4_35b_v41/hibana_sidecars/qwen4_35b_t${{TP}}"
+done
+
+sync_hf_dir "runs/qwen4_35b_v41/stage2_sft" "{args.hf_out_prefix}/runs/stage2_sft"
+sync_hf_dir "runs/qwen4_35b_v41/hibana_sidecars" "{args.hf_out_prefix}/runs/hibana_sidecars"
+rm -rf /workspace/anchors_qwen4_b12 /workspace/qwen4_35b_rows.jsonl
+
+echo "================ STAGE 4 (SHARD W3): Paired T=3 Arms (v41_t3, v41_t3_cd015) ================"
+export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
+export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
+/opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
+  --model "{args.hf_model}" \\
+  --v41-ckpt "$Q4_SFT_BEST" \\
+  --think-cap 32768 \\
+  --include-dsv41-all33 \\
+  --only-arms "{args.only_arms}" \\
+  --worker-order "{args.worker_order}" \\
+  --out-dir runs/qwen4_35b_v41/eval_6arm
+sync_hf_dir "runs/qwen4_35b_v41/eval_6arm" "{args.hf_out_prefix}/runs/eval_6arm"
+cp -f runs/qwen4_35b_v41/eval_6arm/SCORECARD_V4.md runs/qwen4_35b_v41/SCORECARD_QWEN4_35B.md || true
+sync_hf_dir "runs/qwen4_35b_v41" "{args.hf_out_prefix}/runs"
+echo "================ SHARD W3 COMPLETE ================"
+"""
+        swap_cmd = (
+            f"cat <<'EOF_Q4_FAST' > /workspace/run_qwen4_fast_sft_w3.sh\n{fast_sft_w3}\nEOF_Q4_FAST\n"
+            "chmod +x /workspace/run_qwen4_fast_sft_w3.sh\n"
+            "OLD_PIDS=$(pgrep -f 'run_qwen4_pipeline.sh|train_fp8_sft.py' || true)\n"
+            "if [ -n \"$OLD_PIDS\" ]; then kill -9 $OLD_PIDS || true; sleep 4; fi\n"
+            "nohup timeout --signal=TERM 21600 bash /workspace/run_qwen4_fast_sft_w3.sh >> /workspace/qwen4_pipeline.log 2>&1 < /dev/null &\n"
+            "sleep 2 && ps aux | grep run_qwen4_fast_sft_w3.sh | grep -v grep\n"
+        )
+        assert ssh_run(u_host, u_port, swap_cmd, timeout_s=60) == 0, "Failed hot-upgrading live pod"
+        print(f"[q4-upgrade] Hot-upgraded {u_host}:{u_port} onto Triton fla-core + 240-step SFT + {args.only_arms}!", flush=True)
+        return
 
     candidates = [
         ("NVIDIA H100 NVL", "COMMUNITY"),
@@ -155,6 +333,7 @@ def main() -> None:
                         hf_token=hf_token,
                         gh_token=gh_token,
                         ssh_pub=ssh_pub,
+                        pod_name=args.pod_name,
                     )
                 except RuntimeError as exc:
                     msg = str(exc)
@@ -414,19 +593,61 @@ assert len(kept) >= 400, f'Too few verified Qwen4 traces: {{len(kept)}}'
 sync_hf_dir "data/qwen4_35b_traces" "{args.hf_out_prefix}/data"
 """)
 
-        train_block = f"""
-echo "=== Downloading completed Qwen4-35B checkpoints from {args.hf_staging_repo}/{args.hf_out_prefix} ==="
-mkdir -p runs/qwen4_35b_v41/stage2_sft
-python3 -c "
-import shutil
+        req_arms_list = [x.strip() for x in args.only_arms.split(",") if x.strip()]
+        has_stock_immediate = bool(args.eval_only and args.wait_for_hf_ckpt and "stock_t1" in req_arms_list)
+        post_ckpt_arms = ",".join(x for x in req_arms_list if x != "stock_t1") if has_stock_immediate else args.only_arms
+
+        stock_immediate_block = f"""
+echo "================ STAGE 4A (IMMEDIATE PARALLEL): Scoring stock_t1 across all 8 suites while SFT finishes ================"
+export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
+export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
+/opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
+  --model "{args.hf_model}" \\
+  --v41-ckpt "none" \\
+  --think-cap 32768 \\
+  --include-dsv41-all33 \\
+  --only-arms "stock_t1" \\
+  --worker-order "w1" \\
+  --out-dir runs/qwen4_35b_v41/eval_6arm
+sync_hf_dir "runs/qwen4_35b_v41/eval_6arm" "{args.hf_out_prefix}/runs/eval_6arm"
+""" if has_stock_immediate else ""
+
+        train_block = (f"""
+{stock_immediate_block}
+if [ -n "{post_ckpt_arms}" ]; then
+  echo "=== Waiting for completed Qwen4-35B stage2_sft checkpoint on {args.hf_staging_repo}/{args.hf_out_prefix} ==="
+  mkdir -p runs/qwen4_35b_v41/stage2_sft
+  python3 -u -c "
+import shutil, time
 from huggingface_hub import hf_hub_download
-for stem in ('ckpt_best_alesha_v3', 'ckpt_final_alesha_v3'):
-    for ext in ('.safetensors', '.json'):
-        p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'{args.hf_out_prefix}/runs/stage2_sft/{{stem}}{{ext}}')
-        shutil.copy2(p, f'runs/qwen4_35b_v41/stage2_sft/{{stem}}{{ext}}')
+t0 = time.time()
+while True:
+    found = False
+    for stem in ('ckpt_best_alesha_v3', 'ckpt_final_alesha_v3'):
+        try:
+            for ext in ('.safetensors', '.json'):
+                p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'{args.hf_out_prefix}/runs/stage2_sft/{{stem}}{{ext}}')
+                shutil.copy2(p, f'runs/qwen4_35b_v41/stage2_sft/{{stem}}{{ext}}')
+            print(f'[wait-ckpt] Downloaded {{stem}} after {{(time.time()-t0)/60:.1f}}m!')
+            found = True
+            break
+        except Exception:
+            pass
+    if found:
+        break
+    if time.time() - t0 > 9000:
+        raise TimeoutError('Timed out waiting 2.5h for stage2_sft checkpoint on HF')
+    print(f'[wait-ckpt] Polling HF for stage2_sft ({{(time.time()-t0)/60:.1f}}m)...')
+    time.sleep(20)
 "
-Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
-Q4_FINAL_CKPT="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
+  if [ -f runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors ]; then
+    Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_best_alesha_v3.safetensors"
+  else
+    Q4_SFT_BEST="runs/qwen4_35b_v41/stage2_sft/ckpt_final_alesha_v3.safetensors"
+  fi
+else
+  Q4_SFT_BEST="none"
+fi
 """ if args.eval_only else f"""
 echo "================ STAGE 2A: Tokenizing Stratified Qwen4-35B Rows + Building HBM Boundary-12 FP8 Anchors ================"
 MODEL_SNAP=$(python3 -c "from huggingface_hub import snapshot_download; print(snapshot_download('{args.hf_model}', local_files_only=True))")
@@ -486,7 +707,7 @@ done
 sync_hf_dir "runs/qwen4_35b_v41/stage2_sft" "{args.hf_out_prefix}/runs/stage2_sft"
 sync_hf_dir "runs/qwen4_35b_v41/hibana_sidecars" "{args.hf_out_prefix}/runs/hibana_sidecars"
 rm -rf /workspace/anchors_qwen4_b12 /workspace/qwen4_35b_rows.jsonl
-"""
+""")
 
         remote_script = f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -605,7 +826,7 @@ for pkg_spec in "hf_transfer:hf_transfer" "pyarrow:pyarrow" "tiktoken:tiktoken" 
   fi
 done
 
-uv pip install --python /opt/vllm/bin/python --no-deps einops flash-linear-attention || true
+uv pip install --python /opt/vllm/bin/python --no-deps einops "fla-core" "flash-linear-attention" || uv pip install --python /opt/vllm/bin/python --no-deps einops "fla-core==0.4.0" "flash-linear-attention==0.4.0" || true
 uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
 python3 -m unittest tests/test_qwen4_35b_loop.py
 PYTHONPATH="/workspace/loopedqwen-next/src:/workspace/loopedqwen-next:${{PYTHONPATH:-}}" /opt/vllm/bin/vllm-python -c "
@@ -629,15 +850,16 @@ from vllm_looped_qwen38.modeling_looped_qwen4_exp import (
 print(f'[QWEN4-VLLM-AND-TRAINER-GATE PASS] Python 3.14 + torch={{torch.__version__}} + {{Qwen4ExpTextModel.__name__}} + {{LoopedQwen4MoeForCausalLM.__name__}}!')
 "
 
-echo "=== Pre-fetching Qwen4-35B-A3B-FP8 + scrubbed prompt pools ==="
+echo "=== Pre-fetching Qwen4-35B-A3B-FP8 ==="
 mkdir -p data/v3_bugopt runs/qwen4_35b_v41/eval_6arm
 python3 -c "
 import shutil
 from pathlib import Path
 from huggingface_hub import snapshot_download, hf_hub_download
 snapshot_download('{args.hf_model}')
-for fname in ['rlvr_pool.jsonl', 'gsm8k_train.parquet']:
-    hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'v3_data/{{fname}}', local_dir='data/v3_bugopt')
+if not {bool(args.eval_only)}:
+    for fname in ['rlvr_pool.jsonl', 'gsm8k_train.parquet']:
+        hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'v3_data/{{fname}}', local_dir='data/v3_bugopt')
 try:
     dl = Path(snapshot_download(repo_id='{args.hf_staging_repo}', allow_patterns=['{args.hf_out_prefix}/runs/eval_6arm/*.summary.json', '{args.hf_out_prefix}/runs/eval_6arm/*.jsonl']))
     se = dl / '{args.hf_out_prefix}' / 'runs' / 'eval_6arm'
@@ -648,24 +870,28 @@ try:
 except Exception:
     pass
 "
-mv data/v3_bugopt/v3_data/* data/v3_bugopt/ || true
-cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
-python3 -u scripts/verify_zero_contamination.py --cache-dir runs/qwen4_35b_v41/eval_6arm/_bench_cache --scrub-in-place --strict
+if [ "{int(bool(args.eval_only))}" = "0" ]; then
+  mv data/v3_bugopt/v3_data/* data/v3_bugopt/ || true
+  cp -f data/v3_bugopt/gsm8k_train.parquet data/gsm8k_train.parquet
+  python3 -u scripts/verify_zero_contamination.py --cache-dir runs/qwen4_35b_v41/eval_6arm/_bench_cache --scrub-in-place --strict
+fi
 
 {distill_block}
 {train_block}
 
-echo "================ STAGE 4: Paired 6-Arm vLLM Evaluation (T=3+CD vs T=3 vs T=2+CD vs T=2 vs d=1 vs Stock + LCBv6 all33) ================"
-export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
-export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
-/opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
-  --model "{args.hf_model}" \\
-  --v41-ckpt "$Q4_SFT_BEST" \\
-  --think-cap 32768 \\
-  --include-dsv41-all33 \\
-  --only-arms "{args.only_arms}" \\
-  --worker-order "{args.worker_order}" \\
-  --out-dir runs/qwen4_35b_v41/eval_6arm
+if [ -n "{post_ckpt_arms}" ]; then
+  echo "================ STAGE 4: Paired vLLM Evaluation ({post_ckpt_arms}) ================"
+  export VLLM_EVAL_HF_SYNC_REPO="{args.hf_staging_repo}"
+  export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_out_prefix}"
+  /opt/vllm/bin/vllm-python -u scripts/vllm_eval_v4_six_arm.py \\
+    --model "{args.hf_model}" \\
+    --v41-ckpt "$Q4_SFT_BEST" \\
+    --think-cap 32768 \\
+    --include-dsv41-all33 \\
+    --only-arms "{post_ckpt_arms}" \\
+    --worker-order "{args.worker_order}" \\
+    --out-dir runs/qwen4_35b_v41/eval_6arm
+fi
 sync_hf_dir "runs/qwen4_35b_v41/eval_6arm" "{args.hf_out_prefix}/runs/eval_6arm"
 cp -f runs/qwen4_35b_v41/eval_6arm/SCORECARD_V4.md runs/qwen4_35b_v41/SCORECARD_QWEN4_35B.md || true
 sync_hf_dir "runs/qwen4_35b_v41" "{args.hf_out_prefix}/runs"
