@@ -117,6 +117,7 @@ def main() -> None:
     ap.add_argument("--wait-for-hf-ckpt", action="store_true", help="Run stock_t1 immediately (if requested), then poll HF for stage2_sft checkpoint before remaining arms")
     ap.add_argument("--upgrade-live-pod", default="", help="host:port of live training pod to hot-upgrade with fla-core + 240-step SFT + w3 shard")
     ap.add_argument("--patch-eval-only", default="", help="host:port of live training pod: update vLLM plugin & eval harness in-place WITHOUT touching running SFT")
+    ap.add_argument("--relaunch-clean", action="store_true", help="Terminate any stray pod with the exact same --pod-name (never train/loop-v4) before creating new pod")
     ap.add_argument("--pod-name", default="loopedqwen4-35b-train")
     ap.add_argument("--only-arms", default="v41_t2,v41_t2_cd020,v41_t3,v41_t3_cd015,v41_d1_lora,stock_t1")
     ap.add_argument("--worker-order", default="w2,w3,w1")
@@ -130,6 +131,17 @@ def main() -> None:
 
     local_out = ROOT / args.local_out
     local_out.mkdir(parents=True, exist_ok=True)
+
+    if args.relaunch_clean:
+        assert "eval" in args.pod_name and "loop-v4" not in args.pod_name, f"Refusing --relaunch-clean on {args.pod_name}"
+        pods = gql(api_key, "query { myself { pods { id name desiredStatus } } }")["myself"]["pods"]
+        for p in pods:
+            if p.get("name") == args.pod_name:
+                print(f"[relaunch-clean] Terminating stray {p['id']} ({p['name']})...", flush=True)
+                try:
+                    terminate_pod(api_key, p["id"])
+                except Exception:
+                    pass
 
     if args.patch_eval_only:
         p_host, p_port_s = args.patch_eval_only.split(":", 1)
@@ -380,10 +392,16 @@ echo "================ SHARD W3 COMPLETE ================"
                 print(f"[q4-pod] Probing SSH + CUDA >=580 + Host RAM >=64GB + Disk IO on {cand_id} ({gpu_type}, {cloud_type})...", flush=True)
                 try:
                     cand_host, cand_port = wait_for_ssh(api_key, cand_id, timeout_s=240)
-                    if cand_host.startswith(("213.181.", "216.81.")):
+                    if not args.eval_only and cand_host.startswith(("213.181.", "216.81.")):
                         print(f"[q4-pod] Skipping throttled storage subnet {cand_host}; terminating {cand_id}...", flush=True)
                         terminate_pod(api_key, cand_id)
                         continue
+                    io_floor = 35.0 if args.eval_only else 80.0
+                    mlx_check = (
+                        "True; "
+                        if args.eval_only
+                        else "import mlx.core as mx; a=mx.ones((256,256)); mx.eval(a @ a); "
+                    )
                     ok = False
                     for _ in range(8):
                         if ssh_run(
@@ -392,15 +410,15 @@ echo "================ SHARD W3 COMPLETE ================"
                             "curl -fsSL --max-time 8 -o /dev/null https://pypi.org/simple/vllm/ && "
                             "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader && "
                             "python3 -c \""
-                            "import os, subprocess, time, mlx.core as mx; "
+                            "import os, subprocess, time; "
+                            f"{mlx_check}"
                             "drv=int(subprocess.check_output(['nvidia-smi','--query-gpu=driver_version','--format=csv,noheader'],text=True).strip().split('.')[0]); "
                             "assert drv>=580, f'driver {drv}<580'; "
                             "ram_gb=os.sysconf('SC_PAGE_SIZE')*os.sysconf('SC_PHYS_PAGES')/(1024**3); "
                             "assert ram_gb>=60, f'host RAM {ram_gb:.1f}GB < 60GB'; "
-                            "a=mx.ones((256,256)); mx.eval(a @ a); "
                             "t0=time.time(); f=open('/workspace/.io_probe','wb'); f.write(b'0'*(64*1024*1024)); f.flush(); os.fsync(f.fileno()); f.close(); os.remove('/workspace/.io_probe'); "
-                            "mbps=64.0/max(1e-3, time.time()-t0); assert mbps>=80.0, f'slow /workspace IO {mbps:.1f}MB/s'; "
-                            "print(f'PREFLIGHT_OK drv={drv} ram={ram_gb:.0f}GB mlx={mx.__version__} io={mbps:.0f}MB/s')\"",
+                            f"mbps=64.0/max(1e-3, time.time()-t0); assert mbps>={io_floor}, f'slow /workspace IO {{mbps:.1f}}MB/s'; "
+                            "print(f'PREFLIGHT_OK drv={drv} ram={ram_gb:.0f}GB io={mbps:.0f}MB/s')\"",
                             timeout_s=45,
                         ) == 0:
                             ok = True
