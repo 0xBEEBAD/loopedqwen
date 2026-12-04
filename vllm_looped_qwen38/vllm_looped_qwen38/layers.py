@@ -509,13 +509,37 @@ def _infer_linear_dims(base: nn.Module) -> Tuple[Optional[int], Optional[int]]:
     return in_dim, out_dim
 
 
+def _lora_mm_addmm(
+    out: torch.Tensor,
+    x: torch.Tensor,
+    a_t: torch.Tensor,
+    b_t: torch.Tensor,
+) -> torch.Tensor:
+    """2-kernel Tensor-Core `out + (x @ a_t) @ b_t` with zero `.clone()` and zero casts."""
+    if out.numel() == 0:
+        return out
+    x_in = x if x.dtype == a_t.dtype else x.to(a_t.dtype)
+    x_2d = x_in.reshape(-1, a_t.shape[0])
+    if not (x_2d.is_contiguous() or x_2d.stride(-1) == 1):
+        x_2d = x_2d.contiguous()
+    mid = torch.mm(x_2d, a_t)
+    out_dim = b_t.shape[1]
+    if out.dtype == a_t.dtype and out.is_contiguous():
+        return torch.addmm(out.view(-1, out_dim), mid, b_t).view(out.shape)
+    delta = torch.mm(mid, b_t).view(out.shape)
+    return out + (delta if delta.dtype == out.dtype else delta.to(out.dtype))
+
+
 class SlicedLoRALinear(nn.Module):
     """Wraps a frozen vLLM linear (`QKVParallelLinear`, `MergedColumnParallelLinear`,
     or `RowParallelLinear`) and adds one or more pre-folded BF16 low-rank LoRA
     deltas onto exact output column slices `[start:end]`.
 
-    Proxies `quant_method` and other attributes to `self.base` so vLLM's fused
-    Triton kernels (e.g. GDN gated RMSNorm) remain 100% enabled.
+    Multi-slice and partial-slice projections (`qkv_proj`, `in_proj_qkvz`, `in_proj_ba`,
+    `gate_up_proj`) are pre-packed into fixed-address rank-concatenated / block-diagonal
+    `(_fused_a_t, _fused_b_t)` buffers so `forward` executes in 2 Tensor-Core GEMMs
+    (`torch.mm` + `torch.addmm`) with zero `.clone()` copies while preserving `a_t_*`/`b_t_*`
+    `data_ptr()` invariance across hot-reloads.
     """
 
     @staticmethod
@@ -578,13 +602,72 @@ class SlicedLoRALinear(nn.Module):
         # runs only on `self.base` (never passing this wrapper as a LinearBase).
         self.requires_unquantized_input = True
         self._ranges: List[Tuple[int, int]] = []
+        self._rank_offsets: List[Tuple[int, int]] = []
+        r_cursor = 0
 
         for idx, (start, end, a_t, b_eff_t) in enumerate(slices):
             self._ranges.append((int(start), int(end)))
+            r_i = int(a_t.shape[1])
+            self._rank_offsets.append((r_cursor, r_cursor + r_i))
+            r_cursor += r_i
             self.register_buffer(f"a_t_{idx}", a_t.contiguous())
             self.register_buffer(f"b_t_{idx}", b_eff_t.contiguous())
 
         self._n_slices = len(self._ranges)
+        self._has_fused = False
+
+        if self._n_slices > 0:
+            _in_dim, inferred_out_dim = _infer_linear_dims(base)
+            if (
+                inferred_out_dim is None
+                and self._n_slices >= 2
+                and self._ranges[0][0] == 0
+                and all(a[1] == b[0] for a, b in zip(self._ranges, self._ranges[1:]))
+            ):
+                inferred_out_dim = self._ranges[-1][1]
+            is_single_full = (
+                self._n_slices == 1
+                and inferred_out_dim is not None
+                and self._ranges[0] == (0, inferred_out_dim)
+            )
+            if not is_single_full and inferred_out_dim is not None and r_cursor > 0:
+                a0 = getattr(self, "a_t_0")
+                b0 = getattr(self, "b_t_0")
+                in0, dt0, dev0 = int(a0.shape[0]), a0.dtype, a0.device
+                max_end = max(e for _, e in self._ranges)
+                uniform = max_end <= inferred_out_dim and all(
+                    getattr(self, f"a_t_{i}").shape[0] == in0
+                    and getattr(self, f"a_t_{i}").dtype == dt0
+                    and getattr(self, f"b_t_{i}").dtype == dt0
+                    and getattr(self, f"a_t_{i}").device == dev0
+                    and getattr(self, f"b_t_{i}").device == dev0
+                    for i in range(self._n_slices)
+                )
+                if uniform and b0.dtype == dt0 and b0.device == dev0:
+                    self.register_buffer(
+                        "_fused_a_t",
+                        torch.empty((in0, r_cursor), dtype=dt0, device=dev0),
+                        persistent=False,
+                    )
+                    self.register_buffer(
+                        "_fused_b_t",
+                        torch.zeros((r_cursor, inferred_out_dim), dtype=dt0, device=dev0),
+                        persistent=False,
+                    )
+                    self._has_fused = True
+                    self._sync_fused_buffers_()
+                    self.register_load_state_dict_post_hook(
+                        lambda mod, _incompat: mod._sync_fused_buffers_()
+                    )
+
+    @torch.no_grad()
+    def _sync_fused_buffers_(self) -> None:
+        if not self._has_fused:
+            return
+        self._fused_b_t.zero_()
+        for idx, ((s0, s1), (r0, r1)) in enumerate(zip(self._ranges, self._rank_offsets)):
+            self._fused_a_t[:, r0:r1].copy_(getattr(self, f"a_t_{idx}"))
+            self._fused_b_t[r0:r1, s0:s1].copy_(getattr(self, f"b_t_{idx}"))
 
     def __getattr__(self, name: str):
         try:
@@ -603,6 +686,9 @@ class SlicedLoRALinear(nn.Module):
         for idx in range(self._n_slices):
             getattr(self, f"a_t_{idx}").zero_()
             getattr(self, f"b_t_{idx}").zero_()
+        if self._has_fused:
+            self._fused_a_t.zero_()
+            self._fused_b_t.zero_()
 
     def validate_slices(
         self,
@@ -667,6 +753,7 @@ class SlicedLoRALinear(nn.Module):
                 buf_b = getattr(self, f"b_t_{idx}")
                 buf_a.copy_(a_t.to(device=buf_a.device, dtype=buf_a.dtype))
                 buf_b.copy_(b_eff_t.to(device=buf_b.device, dtype=buf_b.dtype))
+            self._sync_fused_buffers_()
             return
 
         self.zero_slices_()
@@ -677,6 +764,7 @@ class SlicedLoRALinear(nn.Module):
             buf_b = getattr(self, f"b_t_{idx}")
             buf_a.copy_(a_t.to(device=buf_a.device, dtype=buf_a.dtype))
             buf_b.copy_(b_eff_t.to(device=buf_b.device, dtype=buf_b.dtype))
+        self._sync_fused_buffers_()
 
     def forward(self, x: torch.Tensor):
         res = self.base(x)
@@ -690,7 +778,16 @@ class SlicedLoRALinear(nn.Module):
         if self._n_slices == 0:
             return (out, bias) if is_tuple else out
 
-        # Single full-width target (e.g. o_proj, out_proj, down_proj)
+        if not self.fp32_eval:
+            # Fast 2-kernel Tensor-Core path (`mm` + `addmm`, zero `.clone()` / zero slice loop)
+            if self._n_slices == 1 and self._ranges[0][0] == 0 and self._ranges[0][1] == out.shape[-1]:
+                out = _lora_mm_addmm(out, x, getattr(self, "a_t_0"), getattr(self, "b_t_0"))
+                return (out, bias) if is_tuple else out
+            if self._has_fused and out.shape[-1] == self._fused_b_t.shape[1]:
+                out = _lora_mm_addmm(out, x, self._fused_a_t, self._fused_b_t)
+                return (out, bias) if is_tuple else out
+
+        # Single full-width target in fp32_eval debug mode
         if self._n_slices == 1 and self._ranges[0][0] == 0 and self._ranges[0][1] == out.shape[-1]:
             a_t = getattr(self, "a_t_0")
             b_t = getattr(self, "b_t_0")
@@ -701,8 +798,7 @@ class SlicedLoRALinear(nn.Module):
             out = out + delta
             return (out, bias) if is_tuple else out
 
-        # Fused column-parallel target (qkv_proj, in_proj_qkvz, in_proj_ba, gate_up_proj)
-        # Clone once so slice updates remain out-of-place & torch.compile / CUDA-Graph safe
+        # Fallback path (`fp32_eval=True` or dynamic mock base with unknown output width)
         out = out.clone()
         for idx in range(self._n_slices):
             start, end = self._ranges[idx]

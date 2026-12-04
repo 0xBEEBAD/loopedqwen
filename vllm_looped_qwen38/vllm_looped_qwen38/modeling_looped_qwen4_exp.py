@@ -1066,7 +1066,8 @@ def _build_qwen4_loop_classes(
                         ngram_context=None,
                     )
                 final_mixer = self.hyper_connection_mixer
-                assert final_mixer is not None
+                if final_mixer is None:
+                    raise RuntimeError("hyper_connection_mixer must not be None on deferred-HC model")
                 multi_hidden, sample_hidden_states, _ = final_mixer.combine_and_mix(
                     hidden_states, block_output, injection
                 )

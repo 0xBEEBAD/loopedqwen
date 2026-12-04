@@ -422,7 +422,7 @@ def test_vllm_flash_plugin_end_to_end() -> None:
     # --- HIGH-2: Bidirectional config precedence ---
     # Direction A: --hf-overrides on outer multimodal hf_cfg only
     outer_override = types.SimpleNamespace(
-        text_config=_make_base_text_cfg(),
+        text_config=_make_base_text_cfg(num_hidden_layers=48),
         looped_qwen={"num_passes": 4},
     )
     rc_a = _resolve_flash_loop_config(VllmConfig(outer_override, outer_override.text_config))
@@ -567,6 +567,66 @@ def test_vllm_flash_plugin_end_to_end() -> None:
             assert torch.isfinite(out_m).all()
 
 
+def test_sliced_lora_linear_fused_addmm_parity_and_ptr_invariance() -> None:
+    g = torch.Generator().manual_seed(42)
+    base_qkvz = torch.nn.Linear(64, 96, bias=False, dtype=torch.bfloat16)
+    with torch.no_grad():
+        base_qkvz.weight.copy_(torch.randn((96, 64), generator=g, dtype=torch.float32).to(torch.bfloat16) * 0.1)
+
+    slices = [
+        (0, 32, torch.randn((64, 8), generator=g, dtype=torch.bfloat16) * 0.2, torch.randn((8, 32), generator=g, dtype=torch.bfloat16) * 0.2),
+        (32, 64, torch.randn((64, 8), generator=g, dtype=torch.bfloat16) * 0.2, torch.randn((8, 32), generator=g, dtype=torch.bfloat16) * 0.2),
+        (64, 96, torch.randn((64, 8), generator=g, dtype=torch.bfloat16) * 0.2, torch.randn((8, 32), generator=g, dtype=torch.bfloat16) * 0.2),
+    ]
+    fused_mod = SlicedLoRALinear(base_qkvz, slices, fp32_eval=False)
+    ref_mod = SlicedLoRALinear(base_qkvz, slices, fp32_eval=True)
+    assert fused_mod._has_fused
+    assert "_fused_a_t" not in fused_mod.state_dict()
+
+    for x in (
+        torch.randn((11, 64), generator=g, dtype=torch.bfloat16),
+        torch.randn((2, 7, 64), generator=g, dtype=torch.bfloat16),
+        torch.randn((5, 128), generator=g, dtype=torch.bfloat16)[:, ::2],
+        torch.empty((0, 64), dtype=torch.bfloat16),
+    ):
+        y_f = fused_mod(x)
+        y_r = ref_mod(x)
+        assert y_f.shape == y_r.shape and y_f.dtype == torch.bfloat16
+        if x.numel() > 0:
+            peak = float(y_r.float().abs().max().item())
+            assert float((y_f.float() - y_r.float()).abs().max().item()) <= max(1e-3, 1e-2 * peak)
+
+    # Partial slice `(0, 64)` inside `(0, 96)` (`in_proj_qkv` inside `in_proj_qkvz`) preserves `[64:96]` bitwise
+    part_mod = SlicedLoRALinear(base_qkvz, slices[:2], fp32_eval=False)
+    part_ref = SlicedLoRALinear(base_qkvz, slices[:2], fp32_eval=True)
+    assert part_mod._has_fused
+    x_p = torch.randn((9, 64), generator=g, dtype=torch.bfloat16)
+    yp_f, yp_r, yp_base = part_mod(x_p), part_ref(x_p), base_qkvz(x_p)
+    assert torch.equal(yp_f[:, 64:], yp_base[:, 64:])
+    assert float((yp_f.float() - yp_r.float()).abs().max().item()) <= 1e-2 * float(yp_r.float().abs().max().item())
+
+    # Pointer stability across zero_slices_ and partial/full update_slices_
+    ptrs = (
+        fused_mod.a_t_0.data_ptr(),
+        fused_mod.b_t_0.data_ptr(),
+        fused_mod._fused_a_t.data_ptr(),
+        fused_mod._fused_b_t.data_ptr(),
+    )
+    fused_mod.zero_slices_()
+    assert torch.equal(fused_mod(x_p), yp_base)
+    fused_mod.update_slices_(slices[:1], allow_partial=True)
+    y_one = fused_mod(x_p)
+    assert torch.equal(y_one[:, 32:], yp_base[:, 32:])
+    fused_mod.update_slices_(slices, allow_partial=False)
+    assert (
+        fused_mod.a_t_0.data_ptr(),
+        fused_mod.b_t_0.data_ptr(),
+        fused_mod._fused_a_t.data_ptr(),
+        fused_mod._fused_b_t.data_ptr(),
+    ) == ptrs
+
+
 if __name__ == "__main__":
     test_vllm_flash_plugin_end_to_end()
-    print("PASS: vLLM PyTorch LoopedQwen4Exp (including Round 2 invariants)")
+    test_sliced_lora_linear_fused_addmm_parity_and_ptr_invariance()
+    print("PASS: vLLM PyTorch LoopedQwen4Exp (including Round 2 invariants & fused addmm LoRA)")
