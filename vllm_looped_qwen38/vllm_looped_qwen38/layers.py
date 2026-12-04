@@ -479,34 +479,83 @@ class PreFoldedCrossPassMixer(nn.Module):
 
 
 def _infer_linear_dims(base: nn.Module) -> Tuple[Optional[int], Optional[int]]:
-    """Infer ``(in_features, out_features)`` from ``nn.Linear`` or vLLM linear modules."""
+    """Infer rank-local ``(in_features, out_features)`` seen by ``base.forward(x)``."""
     in_dim: Optional[int] = None
-    for attr in ("in_features", "input_size_per_partition", "input_size"):
+    input_is_parallel = bool(getattr(base, "input_is_parallel", True))
+    in_attrs = (
+        ("in_features", "input_size_per_partition", "input_size")
+        if input_is_parallel
+        else ("in_features", "input_size", "input_size_per_partition")
+    )
+    for attr in in_attrs:
         val = getattr(base, attr, None)
         if isinstance(val, int) and val > 0:
             in_dim = int(val)
             break
 
     out_dim: Optional[int] = None
-    for attr in ("out_features", "output_size_per_partition", "output_size"):
-        val = getattr(base, attr, None)
-        if isinstance(val, int) and val > 0:
-            out_dim = int(val)
-            break
-    if out_dim is None:
-        out_sizes = getattr(base, "output_sizes", None)
-        if out_sizes is not None:
-            total = sum(int(x) for x in out_sizes)
-            if total > 0:
-                out_dim = total
+    gather_output = bool(getattr(base, "gather_output", False))
+    if gather_output:
+        for attr in ("out_features", "output_size"):
+            val = getattr(base, attr, None)
+            if isinstance(val, int) and val > 0:
+                out_dim = int(val)
+                break
+        if out_dim is None:
+            out_sizes = getattr(base, "output_sizes", None)
+            if out_sizes is not None:
+                total = sum(int(x) for x in out_sizes)
+                if total > 0:
+                    out_dim = total
+    else:
+        for attr in ("out_features", "output_size_per_partition"):
+            val = getattr(base, attr, None)
+            if isinstance(val, int) and val > 0:
+                out_dim = int(val)
+                break
+        if out_dim is None:
+            part_sizes = getattr(base, "output_partition_sizes", None)
+            if part_sizes is not None:
+                total = sum(int(x) for x in part_sizes)
+                if total > 0:
+                    out_dim = total
+        if out_dim is None:
+            val = getattr(base, "output_size", None)
+            if isinstance(val, int) and val > 0:
+                out_dim = int(val)
+        if out_dim is None:
+            out_sizes = getattr(base, "output_sizes", None)
+            if out_sizes is not None:
+                total = sum(int(x) for x in out_sizes)
+                if total > 0:
+                    out_dim = total
 
-    weight = getattr(base, "weight", None)
-    if isinstance(weight, torch.Tensor) and weight.ndim == 2:
-        if out_dim is None and weight.shape[0] > 0:
-            out_dim = int(weight.shape[0])
-        if in_dim is None and weight.shape[1] > 0:
-            in_dim = int(weight.shape[1])
+    if (in_dim is None or out_dim is None) and getattr(base, "quant_method", None) is None:
+        weight = getattr(base, "weight", None)
+        fp8_dtypes = tuple(
+            dt
+            for dt in (
+                getattr(torch, "float8_e4m3fn", None),
+                getattr(torch, "float8_e4m3fnuz", None),
+                getattr(torch, "float8_e5m2", None),
+                getattr(torch, "float8_e5m2fnuz", None),
+            )
+            if dt is not None
+        )
+        if (
+            isinstance(weight, torch.Tensor)
+            and weight.ndim == 2
+            and weight.is_floating_point()
+            and weight.dtype not in fp8_dtypes
+        ):
+            if out_dim is None and weight.shape[0] > 0:
+                out_dim = int(weight.shape[0])
+            if in_dim is None and weight.shape[1] > 0:
+                in_dim = int(weight.shape[1])
     return in_dim, out_dim
+
+
+_MAX_FUSED_ZERO_PAD_BYTES = 4 * 1024 * 1024
 
 
 def _lora_mm_addmm(
@@ -516,18 +565,23 @@ def _lora_mm_addmm(
     b_t: torch.Tensor,
 ) -> torch.Tensor:
     """2-kernel Tensor-Core `out + (x @ a_t) @ b_t` with zero `.clone()` and zero casts."""
-    if out.numel() == 0:
+    if out.numel() == 0 or a_t.shape[1] == 0:
         return out
     x_in = x if x.dtype == a_t.dtype else x.to(a_t.dtype)
     x_2d = x_in.reshape(-1, a_t.shape[0])
-    if not (x_2d.is_contiguous() or x_2d.stride(-1) == 1):
+    if not (
+        x_2d.is_contiguous()
+        or (x_2d.stride(-1) == 1 and (x_2d.shape[0] <= 1 or x_2d.stride(0) >= x_2d.shape[1]))
+    ):
         x_2d = x_2d.contiguous()
     mid = torch.mm(x_2d, a_t)
     out_dim = b_t.shape[1]
-    if out.dtype == a_t.dtype and out.is_contiguous():
+    if out.device.type != "cpu" and out.dtype == a_t.dtype and out.is_contiguous():
         return torch.addmm(out.view(-1, out_dim), mid, b_t).view(out.shape)
     delta = torch.mm(mid, b_t).view(out.shape)
-    return out + (delta if delta.dtype == out.dtype else delta.to(out.dtype))
+    if delta.dtype == out.dtype:
+        return out + delta
+    return (out.to(torch.float32) + delta.to(torch.float32)).to(out.dtype)
 
 
 class SlicedLoRALinear(nn.Module):
@@ -614,34 +668,45 @@ class SlicedLoRALinear(nn.Module):
             self.register_buffer(f"b_t_{idx}", b_eff_t.contiguous())
 
         self._n_slices = len(self._ranges)
+        self._total_rank = r_cursor
         self._has_fused = False
 
-        if self._n_slices > 0:
+        if self._n_slices > 0 and r_cursor > 0:
             _in_dim, inferred_out_dim = _infer_linear_dims(base)
+            sorted_ranges = sorted(self._ranges)
             if (
                 inferred_out_dim is None
                 and self._n_slices >= 2
-                and self._ranges[0][0] == 0
-                and all(a[1] == b[0] for a, b in zip(self._ranges, self._ranges[1:]))
+                and sorted_ranges[0][0] == 0
+                and all(a[1] == b[0] for a, b in zip(sorted_ranges, sorted_ranges[1:]))
             ):
-                inferred_out_dim = self._ranges[-1][1]
+                inferred_out_dim = sorted_ranges[-1][1]
             is_single_full = (
                 self._n_slices == 1
                 and inferred_out_dim is not None
                 and self._ranges[0] == (0, inferred_out_dim)
             )
-            if not is_single_full and inferred_out_dim is not None and r_cursor > 0:
+            if not is_single_full and inferred_out_dim is not None:
                 a0 = getattr(self, "a_t_0")
                 b0 = getattr(self, "b_t_0")
                 in0, dt0, dev0 = int(a0.shape[0]), a0.dtype, a0.device
                 max_end = max(e for _, e in self._ranges)
-                uniform = max_end <= inferred_out_dim and all(
-                    getattr(self, f"a_t_{i}").shape[0] == in0
-                    and getattr(self, f"a_t_{i}").dtype == dt0
-                    and getattr(self, f"b_t_{i}").dtype == dt0
-                    and getattr(self, f"a_t_{i}").device == dev0
-                    and getattr(self, f"b_t_{i}").device == dev0
-                    for i in range(self._n_slices)
+                active_elems = sum(
+                    (e - s) * (r1 - r0)
+                    for (s, e), (r0, r1) in zip(self._ranges, self._rank_offsets)
+                )
+                zero_bytes = max(0, r_cursor * inferred_out_dim - active_elems) * a0.element_size()
+                uniform = (
+                    max_end <= inferred_out_dim
+                    and zero_bytes <= _MAX_FUSED_ZERO_PAD_BYTES
+                    and all(
+                        getattr(self, f"a_t_{i}").shape[0] == in0
+                        and getattr(self, f"a_t_{i}").dtype == dt0
+                        and getattr(self, f"b_t_{i}").dtype == dt0
+                        and getattr(self, f"a_t_{i}").device == dev0
+                        and getattr(self, f"b_t_{i}").device == dev0
+                        for i in range(self._n_slices)
+                    )
                 )
                 if uniform and b0.dtype == dt0 and b0.device == dev0:
                     self.register_buffer(
@@ -655,14 +720,26 @@ class SlicedLoRALinear(nn.Module):
                         persistent=False,
                     )
                     self._has_fused = True
-                    self._sync_fused_buffers_()
+                    if not self._fused_b_t.is_meta:
+                        self._sync_fused_buffers_()
                     self.register_load_state_dict_post_hook(
                         lambda mod, _incompat: mod._sync_fused_buffers_()
                     )
 
+    def _apply(self, fn, recurse: bool = True):
+        was_meta = bool(getattr(self, "_has_fused", False) and self._fused_b_t.is_meta)
+        ret = super()._apply(fn, recurse=recurse)
+        if getattr(self, "_has_fused", False) and not self._fused_b_t.is_meta:
+            if was_meta:
+                for idx in range(self._n_slices):
+                    getattr(self, f"a_t_{idx}").zero_()
+                    getattr(self, f"b_t_{idx}").zero_()
+            self._sync_fused_buffers_()
+        return ret
+
     @torch.no_grad()
     def _sync_fused_buffers_(self) -> None:
-        if not self._has_fused:
+        if not self._has_fused or self._fused_b_t.is_meta:
             return
         self._fused_b_t.zero_()
         for idx, ((s0, s1), (r0, r1)) in enumerate(zip(self._ranges, self._rank_offsets)):
@@ -697,31 +774,15 @@ class SlicedLoRALinear(nn.Module):
         allow_partial: bool = False,
     ) -> None:
         """Validate slice counts, ranges, uniqueness, and tensor shapes before mutating buffers."""
-        if not allow_partial:
-            if len(slices) != self._n_slices:
-                raise ValueError(f"Slice count mismatch: {len(slices)} != {self._n_slices}")
-            for idx, (start, end, a_t, b_eff_t) in enumerate(slices):
-                rng = (int(start), int(end))
-                if rng != self._ranges[idx]:
-                    raise ValueError(
-                        f"Slice range mismatch at slot {idx}: {rng} != {self._ranges[idx]}"
-                    )
-                buf_a = getattr(self, f"a_t_{idx}")
-                buf_b = getattr(self, f"b_t_{idx}")
-                if tuple(buf_a.shape) != tuple(a_t.shape) or tuple(buf_b.shape) != tuple(b_eff_t.shape):
-                    raise ValueError(
-                        f"Slice shape mismatch for range {rng}: "
-                        f"expected ({tuple(buf_a.shape)}, {tuple(buf_b.shape)}), "
-                        f"got ({tuple(a_t.shape)}, {tuple(b_eff_t.shape)})"
-                    )
-            return
+        if not allow_partial and len(slices) != self._n_slices:
+            raise ValueError(f"Slice count mismatch: {len(slices)} != {self._n_slices}")
 
         range_to_idx = {rng: idx for idx, rng in enumerate(self._ranges)}
         seen: set[Tuple[int, int]] = set()
         for start, end, a_t, b_eff_t in slices:
             rng = (int(start), int(end))
             if rng in seen:
-                raise ValueError(f"Duplicate slice range {rng} in hot-reload update")
+                raise ValueError(f"Duplicate slice range {rng} in update_slices_")
             seen.add(rng)
             if rng not in range_to_idx:
                 raise ValueError(
@@ -747,17 +808,9 @@ class SlicedLoRALinear(nn.Module):
     ) -> None:
         """Overwrite LoRA slice buffers atomically in-place, preserving CUDA-Graph ``data_ptr()``s."""
         self.validate_slices(slices, allow_partial=allow_partial)
-        if not allow_partial:
-            for idx, (_start, _end, a_t, b_eff_t) in enumerate(slices):
-                buf_a = getattr(self, f"a_t_{idx}")
-                buf_b = getattr(self, f"b_t_{idx}")
-                buf_a.copy_(a_t.to(device=buf_a.device, dtype=buf_a.dtype))
-                buf_b.copy_(b_eff_t.to(device=buf_b.device, dtype=buf_b.dtype))
-            self._sync_fused_buffers_()
-            return
-
-        self.zero_slices_()
         range_to_idx = {rng: idx for idx, rng in enumerate(self._ranges)}
+        if allow_partial:
+            self.zero_slices_()
         for start, end, a_t, b_eff_t in slices:
             idx = range_to_idx[(int(start), int(end))]
             buf_a = getattr(self, f"a_t_{idx}")
@@ -775,7 +828,7 @@ class SlicedLoRALinear(nn.Module):
             out, bias = res, None
             is_tuple = False
 
-        if self._n_slices == 0:
+        if self._n_slices == 0 or self._total_rank == 0 or out.numel() == 0:
             return (out, bias) if is_tuple else out
 
         if not self.fp32_eval:

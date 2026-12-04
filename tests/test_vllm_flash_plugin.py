@@ -431,6 +431,7 @@ def test_vllm_flash_plugin_end_to_end() -> None:
     # Direction B: custom ckpt.json layer boundaries when hf_cfg.looped_qwen is unset
     with tempfile.TemporaryDirectory() as td:
         custom_ckpt = Path(td) / "custom.safetensors"
+        custom_ckpt.write_bytes(b"")
         custom_ckpt.with_suffix(".json").write_text(
             json.dumps({"loop_config": {"core_start": 8, "core_end": 20, "coda_lora_layers": 6}})
         )
@@ -624,6 +625,33 @@ def test_sliced_lora_linear_fused_addmm_parity_and_ptr_invariance() -> None:
         fused_mod._fused_a_t.data_ptr(),
         fused_mod._fused_b_t.data_ptr(),
     ) == ptrs
+
+    # Adversarial checks: output_partition_sizes TP>1 inference, meta->to_empty() NaN guard, unsorted slices, rank=0, broadcast x
+    class _MockTPMergedLinear(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.input_size = 64
+            self.output_size = 192  # global TP=2 width
+            self.output_partition_sizes = [32, 32, 32]  # local TP rank width = 96
+
+        def forward(self, x):
+            return base_qkvz(x)
+
+    tp_mod = SlicedLoRALinear(_MockTPMergedLinear(), [slices[2], slices[0], slices[1]])
+    assert tp_mod._has_fused and tp_mod._fused_b_t.shape == (24, 96)
+    x_bcast = torch.randn((1, 64), generator=g, dtype=torch.bfloat16).expand(6, 64)
+    assert float((tp_mod(x_bcast).float() - ref_mod(x_bcast.contiguous()).float()).abs().max().item()) < 2e-2
+    tp_mod.update_slices_(slices, allow_partial=False)  # different order from __init__ succeeds via range lookup
+
+    with torch.device("meta"):
+        meta_b = torch.nn.Linear(64, 96, bias=False, dtype=torch.bfloat16)
+        meta_s = SlicedLoRALinear(meta_b, [(0, 32, torch.empty(64, 4, dtype=torch.bfloat16), torch.empty(4, 32, dtype=torch.bfloat16))])
+    meta_s.to_empty(device="cpu")
+    meta_s.base.weight.data.zero_()
+    assert torch.equal(meta_s(x_p), torch.zeros(9, 96, dtype=torch.bfloat16))
+
+    r0_mod = SlicedLoRALinear(base_qkvz, [(0, 32, torch.zeros((64, 0), dtype=torch.bfloat16), torch.zeros((0, 32), dtype=torch.bfloat16))])
+    assert torch.equal(r0_mod(x_p), yp_base)
 
 
 if __name__ == "__main__":
