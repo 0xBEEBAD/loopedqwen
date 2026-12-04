@@ -563,30 +563,32 @@ export UV_LINK_MODE=copy
 export UV_CONCURRENT_DOWNLOADS=10
 export UV_HTTP_TIMEOUT=90
 
-pip install -q tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub || uv pip install --system tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub
+pip install -q --no-warn-script-location tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub || uv pip install --system tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub
 
-uv venv /opt/vllm --python 3.12 --clear
-uv pip install --python /opt/vllm/bin/python "vllm>=0.34.0" tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub || true
-
-if ! /opt/vllm/bin/python -c "import vllm.model_executor.models.qwen4_moe" >/dev/null 2>&1; then
-  echo "[q4-pod] PyPI vllm lacks qwen4_moe; overlaying official docker.io/vllm/vllm-openai:qwen4 Python site-packages..."
-  cat <<'EOF_OCI_PY' > /tmp/overlay_qwen4_vllm.py
+echo "[q4-pod] Populating /opt/vllm directly from official docker.io/vllm/vllm-openai:qwen4 Python 3.12 site-packages..."
+cat <<'EOF_OCI_PY' > /tmp/overlay_qwen4_vllm.py
 {oci_overlay_py}
 EOF_OCI_PY
-  uv venv /opt/vllm --python 3.12 --clear
-  python3 -u /tmp/overlay_qwen4_vllm.py /opt/vllm/lib/python3.12/site-packages
-  uv pip install --python /opt/vllm/bin/python tiktoken xgrammar hf_transfer pyarrow safetensors huggingface_hub || true
-fi
+uv venv /opt/vllm --python 3.12 --clear
+python3 -u /tmp/overlay_qwen4_vllm.py /opt/vllm/lib/python3.12/site-packages
+for pkg_spec in "hf_transfer:hf_transfer" "pyarrow:pyarrow" "tiktoken:tiktoken" "xgrammar:xgrammar"; do
+  mod_name="${{pkg_spec%%:*}}"
+  whl_name="${{pkg_spec##*:}}"
+  if ! /opt/vllm/bin/python -c "import ${{mod_name}}" >/dev/null 2>&1; then
+    uv pip install --python /opt/vllm/bin/python --no-deps "${{whl_name}}" || true
+  fi
+done
 
 uv pip install --python /opt/vllm/bin/python --no-deps /workspace/loopedqwen/vllm_looped_qwen38
 python3 -m unittest tests/test_qwen4_35b_loop.py
 /opt/vllm/bin/python -c "
+import vllm.model_executor.models.qwen4_moe  # verify compiled torch+vllm Qwen4 ABI
 from vllm.plugins import load_general_plugins
 from vllm import ModelRegistry
 load_general_plugins()
 archs = ModelRegistry.get_supported_archs()
 assert 'LoopedQwen4MoeForCausalLM' in archs, f'Missing LoopedQwen4MoeForCausalLM in {{archs}}'
-print('[QWEN4-VLLM-PLUGIN-GATE PASS] LoopedQwen4MoeForCausalLM registered!')
+print('[QWEN4-VLLM-PLUGIN-GATE PASS] LoopedQwen4MoeForCausalLM + qwen4_moe verified!')
 "
 
 echo "=== Pre-fetching Qwen4-35B-A3B-FP8 + scrubbed prompt pools ==="

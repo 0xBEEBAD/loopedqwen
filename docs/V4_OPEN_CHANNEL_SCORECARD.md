@@ -56,10 +56,16 @@ All arms below were evaluated in BF16 on `vLLM 0.34.0` with `enable_prefix_cachi
 | **`v4_t2_cd020`** *(`v4` Open-Channel `T=2 + LoopCD`)* | `80` | `92.50%` (`260`t) | `100.00%` (`3,357`t) | `97.56%` (`1,338`t) | **`66.67%`** (`13,957`t) | `83.33%` (`12,245`t) | **`76.67%`** (`12,585`t) | `80.49%` (`249`t) | **`85.32%`** | `808.6` |
 | **`v4_t3_cd015`** *(`v4` Open-Channel `T=3 + LoopCD`)* | `96` | `92.50%` (`269`t) | `100.00%` (`2,869`t) | `96.95%` (`1,630`t) | `65.00%` (`15,142`t) | **`86.67%`** (`11,244`t) | `70.00%` (`13,145`t) | `79.88%` (`262`t) | **`84.43%`** | `338.2`\* |
 | **`v31_t1_lora`** *(`v3.1` 1-Pass, `1,200`-step SFT)* | `64` | `93.33%` (`249`t) | `100.00%` (`2,070`t) | `95.12%` (`410`t) | `68.33%` (`12,563`t) | `86.67%` (`12,680`t) | `73.33%` (`12,149`t) | `81.10%` (`227`t) | **`85.41%`** | `918.1` |
-| **`v31_t3_cd015`** *(`v3.1` Default `T=3 + LoopCD`)* | `96` | **`94.17%`** (`255`t) | `100.00%` (`1,822`t) | **`97.56%`** (`308`t) | **`75.0%`–`80.0%`**† | **`86.67%`**† (`9,635`t) | **`90.00%`**† (`9,957`t) | `81.10%` (`235`t) | **`~89.2%`**† | `378.4`\* |
+| **`v31_t3_cd015`** *(`v3.1` Default `T=3 + LoopCD`)* | `96` | **`94.17%`** (`255`t) | **`100.00%`** (`1,822`t) | `97.56%` (`308`t) | **`80.00%`** (`9,069`t) | `83.33%` (`9,727`t) | `86.67%` (`9,561`t) | **`81.10%`** (`235`t) | **`88.98%`** | `378.4`\* |
+| **`v41_d1_lora`** *(`v4.1` 1-Pass, Channel Shut, `4/7`)* | `64` | `92.50%` (`252`t) | `100.00%` (`2,800`t) | `95.73%` (`1,826`t) | — | — | — | `80.49%` (`263`t) | — | `902.4` |
+| **`v41_t3_cd015`** *(`v4.1` Open-Channel `T=3 + LoopCD`)* | `96` | `92.50%` (`260`t) | **`100.00%`** (`2,557`t) | **`98.17%`** (`1,208`t) | `71.67%` (`13,143`t) | **`86.67%`** (`10,638`t) | **`90.00%`** (`11,733`t) | `77.44%`† (`250`t) | **`88.06%`** (`88.50%`†) | `412.6`\* |
 
 *\*`T=3` (`96L`) throughput rows were measured on `96 GB` `H100 NVL` (`max_num_seqs=24`); `64L` and `80L` rows were measured on `141 GB` `H200` (`max_num_seqs=64`).*
-*†`v31_t3_cd015` / `v3.1` looped `LiveCodeBench v6`, `AIME 2024`, and `AIME 2025` cells reflect the paired `24k` `vLLM 0.34.0` evaluation in [`docs/V31_AND_LOOPCD_REVIEW.md`](V31_AND_LOOPCD_REVIEW.md).*
+*†With `LoopCD` gated off (`ω=0.0`) on greedy non-thinking `humaneval_plus_direct` (`80.49%` `132/164` on `v4.1`), `v4.1`'s 7-suite Macro Avg rises to **`88.50%`** (now enabled automatically in `vllm_eval_v4_six_arm.py`).*
+
+![Recurrent Depth Is Not a Disguised T=1 LoRA](../assets/charts/08_v41_open_channel_ablation.png)
+
+![v4.1 Open-Channel and v3.1 Paired 28k Scorecard](../assets/charts/09_v41_28k_paired_scorecard.png)
 
 ---
 
@@ -96,7 +102,7 @@ Inspecting `v4`'s item-level `eval_6arm` outputs exposed why `v4` (`210` Phase-B
    - Indexes **100%** of all `648` evaluation prompts across all 7 suites plus all `175` `LiveCodeBench v6` problems (`762` exact hashes, `67,225` un-subsampled 8-grams, and `105` distinctive `HumanEval`/`HumanEvalFix` signatures) and enforces `0.00%` overlap (`--scrub-in-place --strict`) across `sft_train_4k_curated.jsonl` (`6,887` clean rows), `sft_train_2k.jsonl` (`5,403` clean rows), `rlvr_pool.jsonl` (`2,180` clean rows), `gsm8k_train.parquet` (`7,473` rows), and all programmatic/RLVR generators before training starts.
 5. **Right-Sized Hopper Orchestration & Fault Tolerance (`scripts/runpod_v41_smart.py`):**
    - Prioritizes `80–94 GB` Hopper instances (`H100 NVL` / `H100 SXM` / `H100 PCIe`, since measured `4k` training peak is `68.9–70.1 GB`) with VRAM-adaptive `max_num_seqs` (`16 / 28 / 64`), mandatory `>= 80 MB/s` `/workspace` `fsync` IO preflight, `EXITED` preemption detection (`pod_is_running`), per-suite Hugging Face `upload_folder` sync, and dual self-termination kill-switches.
-6. **Live `v4.1` Stage-1 Progressive Open-Channel Validation Trajectory (`22,386` held-out tokens, `0.00%` eval overlap):**
+6. **Completed `v4.1` Stage-1 Progressive SFT (`900` steps) & Stage-2 Multi-Domain GSPO RLVR (`160` steps) Telemetry (`22,386` held-out tokens, `0.00%` eval overlap):**
 
 | Stage-1 Step | Stock `T=1` (`64L`) | `v4.1 @ d=1` (`control_t1`) | `v4.1 @ T=2` (`80L`) | **`v4.1 @ T=3` (`96L`)** | `state_gain_t3` (`d=1 - T=3`) | `prog_gain_t3` (`T=2 - T=3`) | `mean |tanh(g_state)|` (`max`) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -104,6 +110,11 @@ Inspecting `v4`'s item-level `eval_6arm` outputs exposed why `v4` (`210` Phase-B
 | **`180`** | `0.22769` | `0.18937` | `0.18146` | **`0.18094`** | `+0.00844` | `+0.00052` | **`9.46%`** (`37.79%`) |
 | **`360`** | `0.22769` | `0.18729` | `0.17825` | **`0.17702`** | `+0.01027` | `+0.00123` | **`9.45%`** (`37.68%`) |
 | **`540`** | `0.22769` | `0.18471` | `0.17553` | **`0.17465`** | `+0.01006` | `+0.00088` | **`9.49%`** (`36.93%`) |
+| **`720`** | `0.22769` | `0.18508` | `0.17488` | **`0.17397`** | `+0.01111` | `+0.00091` | **`9.48%`** (`37.02%`) |
+| **`900`** *(ckpt_best)* | `0.22769` | `0.18490` | `0.17432` | **`0.17350`** | **`+0.01140`** | **`+0.00082`** | **`9.47%`** (`37.09%`) |
+
+   - **Stage-2 Multi-Domain GSPO RLVR (`280` prompts × `G=6`, `160` steps):** Produced `196` verified GSPO trajectories (`134` positive, `62` negative), including **`29` pure depth-contrastive wins** where looped `T=2/T=3` solved verified coding, bugfix, Olympiad math, and treasury tool tasks that `d=1` (`1-Pass Same-LoRA`) failed (`|gs|` held steady at **`9.45%`**, `max = 37.70%`).
+   - **Paired `28k` Evaluation Highlights (`v41_t3_cd015`):** Beats `Stock Qwen3.8-27B` by **`+5.31 pp` 7-Suite Macro (`88.06%` vs. `82.75%`)** and **`+10.42 pp` 4-Reasoning-Suite Avg (`86.63%` vs. `76.21%`; `+18` wins vs. `-2` losses, $p = 0.0004$)**, topping `v3.1` on `AIME 2025` (**`90.00%`** vs. `86.67%`), `AIME 2024` (**`86.67%`** vs. `83.33%`), and `HumanEvalFix` (**`98.17%`** vs. `97.56%`; **`+2.44 pp` / `+4/-0` / `-34%` tokens** over its own `v41_d1_lora`).
 
 ---
 
