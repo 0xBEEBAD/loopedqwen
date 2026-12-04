@@ -312,6 +312,9 @@ def main():
     ap.add_argument("--cot-ret", default=None)
     ap.add_argument("--cot-ret-n", type=int, default=400)
     ap.add_argument("--ckpt-every", type=int, default=50)
+    ap.add_argument("--val-every", type=int, default=150)
+    ap.add_argument("--val-n", type=int, default=20)
+    ap.add_argument("--post-ckpt-cmd", default=None, help="Optional shell command with {ckpt} placeholder")
     ap.add_argument("--memory-limit-gb", type=float, default=0.0)
     ap.add_argument("--auto-resume", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--out", default="runs/qwen4_35b_v41")
@@ -390,22 +393,36 @@ def main():
     def _is_lora_group(k: str) -> bool:
         return ("lora_" in k) or ("pass_delta" in k) or ("rem_delta" in k)
 
-    def _is_gate_1d_group(k: str) -> bool:
-        return any(
-            p in k
-            for p in ("g_state", "g_mix", "gamma", "delta_kappa", "dkappa_", "residual_gates")
-        )
-
-    gate_scalar_keys = [k for k in params if not _is_lora_group(k) and _is_gate_1d_group(k)]
-    proj_nowd_keys = [
+    # Decoupled v4.1 Open-Channel Gate Pacing:
+    # Only noise-free `g_state_base` gets fast `--gate-lr`; `gamma` scales by 1/sqrt(N_mixers);
+    # pass/rem/dkappa get 0.4 * `--lr` to prevent (1+tanh(dkappa))^16 blowup.
+    gate_state_keys = [k for k in params if not _is_lora_group(k) and k.endswith("g_state_base")]
+    gate_gamma_keys = [k for k in params if not _is_lora_group(k) and k.endswith(".gamma")]
+    gate_slow_keys = [
         k
         for k in params
-        if not _is_lora_group(k) and not _is_gate_1d_group(k) and LoopedQwen38Flash.is_no_weight_decay_key(k)
+        if not _is_lora_group(k)
+        and k not in gate_state_keys
+        and k not in gate_gamma_keys
+        and any(p in k for p in ("_pass", "_rem", "delta_kappa", "dkappa_", "residual_gates"))
     ]
     proj_wd_keys = [
         k
         for k in params
-        if not _is_lora_group(k) and not _is_gate_1d_group(k) and not LoopedQwen38Flash.is_no_weight_decay_key(k)
+        if not _is_lora_group(k)
+        and k not in gate_state_keys
+        and k not in gate_gamma_keys
+        and k not in gate_slow_keys
+        and not LoopedQwen38Flash.is_no_weight_decay_key(k)
+    ]
+    proj_nowd_keys = [
+        k
+        for k in params
+        if not _is_lora_group(k)
+        and k not in gate_state_keys
+        and k not in gate_gamma_keys
+        and k not in gate_slow_keys
+        and k not in proj_wd_keys
     ]
     lora_wd_keys = [
         k for k in params if _is_lora_group(k) and not LoopedQwen38Flash.is_no_weight_decay_key(k)
@@ -414,8 +431,12 @@ def main():
         k for k in params if _is_lora_group(k) and LoopedQwen38Flash.is_no_weight_decay_key(k)
     ]
 
+    gamma_lr = args.lr / math.sqrt(float(max(1, len(gate_gamma_keys))))
+    slow_lr = args.lr * 0.40
     opt_groups = [
-        ("gate_1d", gate_scalar_keys, optim.AdamW(learning_rate=args.gate_lr, weight_decay=0.0), args.gate_lr),
+        ("gate_state", gate_state_keys, optim.AdamW(learning_rate=args.gate_lr, weight_decay=0.0), args.gate_lr),
+        ("gate_gamma", gate_gamma_keys, optim.AdamW(learning_rate=gamma_lr, weight_decay=0.0), gamma_lr),
+        ("gate_slow", gate_slow_keys, optim.AdamW(learning_rate=slow_lr, weight_decay=0.0), slow_lr),
         ("proj_nowd", proj_nowd_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.0), args.lr),
         ("proj_wd", proj_wd_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.01), args.lr),
         ("lora_wd", lora_wd_keys, optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.01), args.lora_lr),
@@ -425,8 +446,10 @@ def main():
         if keys:
             opt.init({k: params[k] for k in keys})
 
+    from qwen4_chat_utils import encode_text_with_specials
+
     dflash_taps = _valid_flash_dflash_taps(model) if args.lam_dflash > 0.0 else ()
-    stop_toks = tok.encode("</think>", add_special_tokens=False)
+    stop_toks = encode_text_with_specials(tok, "</think>", allow_special=True)
     stop_token_id = int(stop_toks[-1]) if (args.lam_stop > 0.0 and stop_toks) else None
     loss_fn = build_flash_step_loss(
         model,
@@ -453,8 +476,89 @@ def main():
     mx.clear_cache()
     mx.reset_peak_memory()
 
-    efforts = ("low", "medium", "xhigh")
+    efforts = ("low", "high", "xhigh")
     log_path = out / "train.jsonl"
+    val_log_path = out / "val.jsonl"
+    best_val_nll = float("inf")
+    val_batches: List[Tuple[mx.array, int]] = []
+    if args.val_every > 0 and args.val_n > 0:
+        val_rng = random.Random(args.seed + 9091)
+        val_pool = build_coding_split("val", max(32, args.val_n * 2), seed=args.seed)
+        if len(ext_coding) > 32:
+            # Hold out last 32 distilled rows from training when building validation
+            val_ext = ext_coding[-min(32, max(8, len(ext_coding) // 20)) :]
+            ext_coding = ext_coding[: len(ext_coding) - len(val_ext)]
+            val_pool = val_ext + val_pool
+        val_rng.shuffle(val_pool)
+        for vc in val_pool:
+            enc_v = encode_supervised(
+                tok,
+                vc,
+                min(args.seq_len, 2048),
+                enable_thinking=bool(vc.get("reasoning")),
+                reasoning_effort="high",
+                drop_truncated=True,
+            )
+            if enc_v is not None:
+                val_batches.append(enc_v)
+                if len(val_batches) >= args.val_n:
+                    break
+
+    def _run_val(cur_step: int) -> Optional[dict]:
+        if not val_batches:
+            return None
+        was_tr = model.training
+        if was_tr:
+            super(LoopedQwen38Flash, model).train(False)
+        try:
+            s_d1, s_t2, s_t3, tot_tok = 0.0, 0.0, 0.0, 0
+            for v_ids, v_plen in val_batches:
+                nt = int(v_ids.shape[1]) - v_plen
+                if nt <= 0:
+                    continue
+                v_anc, v_s0, _ = model.compute_stem(v_ids)
+                v_sl = slice(v_plen - 1, -1)
+                v_tgt = v_ids[:, v_plen:]
+                h_d1 = model.forward_control_t1(v_anc, logit_slice=v_sl, skip_lm_head=True)
+                c_d1 = float(model.chunked_lm_ce_loss(h_d1, v_tgt, chunk_size=64).item())
+                del h_d1
+                if args.train_control_t1:
+                    c_t2 = c_t3 = c_d1
+                else:
+                    h_t2 = model.forward_from_stem(v_anc, v_s0, num_passes=2, deep_supervision=False, logit_slice=v_sl, skip_lm_head=True)
+                    c_t2 = float(model.chunked_lm_ce_loss(h_t2, v_tgt, chunk_size=64).item())
+                    del h_t2
+                    h_t3 = model.forward_from_stem(v_anc, v_s0, num_passes=3, deep_supervision=False, logit_slice=v_sl, skip_lm_head=True)
+                    c_t3 = float(model.chunked_lm_ce_loss(h_t3, v_tgt, chunk_size=64).item())
+                    del h_t3
+                del v_anc, v_s0
+                s_d1 += c_d1 * nt
+                s_t2 += c_t2 * nt
+                s_t3 += c_t3 * nt
+                tot_tok += nt
+            mx.clear_cache()
+            if tot_tok == 0:
+                return None
+            n_d1 = s_d1 / tot_tok
+            n_t2 = s_t2 / tot_tok
+            n_t3 = s_t3 / tot_tok
+            vrec = {
+                "step": cur_step,
+                "tokens": tot_tok,
+                "nll_d1": round(n_d1, 5),
+                "nll_t2": round(n_t2, 5),
+                "nll_t3": round(n_t3, 5),
+                "state_gain_t3": round(n_d1 - n_t3, 5),
+                "prog_gain_t3": round(n_t2 - n_t3, 5),
+                **model.gate_diagnostics(),
+            }
+            with val_log_path.open("a") as vf:
+                vf.write(json.dumps(vrec) + "\n")
+            print(f"[val step {cur_step:4d}] {json.dumps(vrec)}", flush=True)
+            return vrec
+        finally:
+            if was_tr:
+                super(LoopedQwen38Flash, model).train(True)
     resume_st_path = out / "_resume_state.safetensors"
     resume_meta_path = out / "_resume_meta.pkl"
     start_step = 0
@@ -473,6 +577,9 @@ def main():
             if sub:
                 restore_flat_adamw_state(opt, sub)
         mx.eval(model.trainable_parameters(), *[opt.state for _, keys, opt, _ in opt_groups if keys])
+
+    if start_step == 0 and val_batches:
+        _run_val(0)
 
     with log_path.open("a") as logf:
         for step in range(start_step, args.steps):
@@ -541,8 +648,10 @@ def main():
                         cand_think = bool(cand.get("reasoning")) if args.respect_item_thinking else use_think
                         cand_effort = effort
                         if cand_think and args.match_effort_to_len:
-                            r_toks = len(tok.encode(cand.get("reasoning") or "", add_special_tokens=False))
-                            cand_effort = "low" if r_toks < 2048 else ("medium" if r_toks < 8192 else "xhigh")
+                            from qwen4_chat_utils import encode_text_with_specials
+
+                            r_toks = len(encode_text_with_specials(tok, cand.get("reasoning") or "", allow_special=False))
+                            cand_effort = "low" if r_toks < 2048 else ("high" if r_toks < 8192 else "xhigh")
                         encoded = encode_supervised(
                             tok,
                             cand,
@@ -774,10 +883,28 @@ def main():
                 f"{rec['sec']:.1f}s peak={rec['peak_gb']:.2f}GB",
                 flush=True,
             )
+            if args.val_every > 0 and ((step + 1) % args.val_every == 0 or step + 1 == args.steps):
+                vrec = _run_val(step + 1)
+                if vrec is not None:
+                    score_v = vrec["nll_d1"] if args.train_control_t1 else vrec["nll_t3"]
+                    open_ok = args.train_control_t1 or (vrec["state_gain_t3"] > 0.005)
+                    if open_ok and score_v < best_val_nll:
+                        best_val_nll = score_v
+                        bp = out / "ckpt_best.safetensors"
+                        model.save_adapters(str(bp), extra={"step": step + 1, "T_max": args.max_train_passes, "val": vrec})
+                        print(f"  [best] saved {bp} (nll={score_v:.5f}, state_gain_t3={vrec['state_gain_t3']:+.5f})", flush=True)
+                        if args.post_ckpt_cmd:
+                            import subprocess as _sp
+
+                            _sp.call(args.post_ckpt_cmd.replace("{ckpt}", str(bp)), shell=True)
             if (step + 1) % args.ckpt_every == 0 or step + 1 == args.steps:
                 p = out / f"ckpt_{step + 1}.safetensors"
                 model.save_adapters(str(p), extra={"step": step + 1, "T_max": args.max_train_passes})
                 print(f"  saved {p}", flush=True)
+                if args.post_ckpt_cmd:
+                    import subprocess as _sp
+
+                    _sp.call(args.post_ckpt_cmd.replace("{ckpt}", str(p)), shell=True)
             if args.auto_resume and not args.dry_run and ((step + 1) % 10 == 0):
                 bundle: Dict[str, mx.array] = {f"model.{k}": v for k, v in model.trainable_state().items()}
                 for gname, keys, opt, _ in opt_groups:

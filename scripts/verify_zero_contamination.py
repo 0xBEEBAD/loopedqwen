@@ -213,6 +213,7 @@ def main() -> None:
         "data/v3_bugopt/sft_train_4k_curated.jsonl",
         "data/v3_bugopt/sft_train_2k.jsonl",
         "data/v3_bugopt/rlvr_pool.jsonl",
+        "data/qwen4_35b_traces/sft_verified_qwen4_35b.jsonl",
     ]:
         res = audit_jsonl(ROOT / rel, exact_hashes, gram_to_suite, distinctive_he_fns, args.scrub_in_place)
         results.append(res)

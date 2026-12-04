@@ -1374,6 +1374,10 @@ QWEN4_35B_A3B_TEXT_DEFAULTS: Dict[str, Any] = {
     "num_attention_heads": 16,
     "num_key_value_heads": 2,
     "head_dim": 256,
+    "linear_num_value_heads": 32,
+    "linear_num_key_heads": 16,
+    "linear_key_head_dim": 128,
+    "linear_value_head_dim": 128,
     "hc_count": 4,
     "hc_lowrank": 256,
     "num_experts": 256,
@@ -1382,6 +1386,9 @@ QWEN4_35B_A3B_TEXT_DEFAULTS: Dict[str, Any] = {
     "shared_expert_intermediate_size": 512,
     "max_position_embeddings": 1_048_576,
     "ple_layer_ids": [2],
+    "ple_embed_dim": 2048,
+    "ngram_vocab_size_base": 10_000_000,
+    "make_ngram_vocab_size_divisible_by": 512,
 }
 
 
@@ -1668,9 +1675,9 @@ def load_qwen4_exp_model(
 
     if not load_tokenizer:
         return model
-    from transformers import AutoTokenizer
+    from qwen4_chat_utils import load_tokenizer_safe
 
-    tok = AutoTokenizer.from_pretrained(str(path), local_files_only=True)
+    tok = load_tokenizer_safe(path, local_files_only=True)
     return model, tok
 
 

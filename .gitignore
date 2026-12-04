@@ -13,6 +13,7 @@
 !/looped_qwen38.py
 !/looped_qwen38_flash.py
 !/looped_head_optim.py
+!/qwen4_chat_utils.py
 !/qwen4_exp_mlx.py
 !/speculative.py
 !/train_loop.py

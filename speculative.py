@@ -337,7 +337,7 @@ def load_flash_mtp_weights_into(mtp: nn.Module, weight_file: str | Path) -> int:
     from qwen4_exp_mlx import dequantize_fp8_weights, needs_zero_centered_norm_shift
 
     raw = dequantize_fp8_weights(dict(mx.load(str(weight_file))))
-    is_raw_hf = any(".mlp.experts.gate_up_proj" in k for k in raw)
+    is_raw_hf = any(".mlp.experts." in k for k in raw)
     norm_conv = "delta" if is_raw_hf else None
     hid = int(mtp.args.hidden_size)
 

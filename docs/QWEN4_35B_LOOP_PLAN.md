@@ -92,19 +92,19 @@ Every candidate release must pass all `5` arms on `HumanEval+`, `HumanEvalFix`, 
 
 ---
 
-## 6. Instance Selection, Wall-Clock ETA, & Dollar Cost Estimate
+## 6. Instance Selection, Wall-Clock ETA, & Dollar Cost Estimate (With New Optimizations)
 
-Using our smart RunPod instance selector (`1× NVIDIA H100 80GB PCIe/SXM` @ `$2.39–$2.69/hr` or `1× H100 NVL 94GB` @ `$2.79–$3.19/hr`, avoiding `$7+/hr` multi-GPU/B200 pods via FP8 + Boundary-12 anchor caching):
+With **`FULL_DECODE_ONLY` CUDA Graphs (`mode=0`)** (`2.3×–3.2×` faster `vLLM` decode on `3.8B`-active MoE), **FP8 QSA indexer KV cache**, **streaming `FP8 -> 4-bit` MLX trunk + SSD-mmapped N-gram sidecar (`~20.5 GB` GPU footprint)**, and **pre-backward `d=1` / `T-1` reference eviction**, the entire pipeline runs on a **single `80 GB / 94 GB H100` (`minMemoryInGb=96`, `$2.39–$3.19/hr`)**:
 
-| Pipeline Stage | Instance | Peak VRAM | Est. Wall Time | Est. Cost (`$2.49–$3.19/hr`) |
+| Pipeline Stage | Instance | Peak GPU VRAM | Est. Wall Time | Est. Cost (`$2.49–$3.19/hr`) |
 | :--- | :--- | :---: | :---: | :---: |
-| **Stage 0:** Zero-Contamination Prompt Pool Audit (`9,000` prompts vs `648` eval + `LCB-175`) | Local CPU | `< 2 GB` | `0.1 hr` | **`$0.00`** |
-| **Stage 1:** On-Policy `vLLM` Trace Distillation (`~42M` tok @ `~4.2k tok/s` + sandboxed verifiers $\rightarrow$ `~8,700` traces) | `1× H100 80/94GB` | `~70 GB` | `2.5 – 3.2 hrs` | **`$6.50 – $9.50`** |
-| **Stage 2:** Boundary-12 Anchor Cache + `150`-Step Phase-A + `900`-Step Phase-B Open-Channel SFT + `500`-Step `d=1` Control | `1× H100 80/94GB` | `~52 GB` | `4.8 – 5.5 hrs` | **`$12.00 – $17.00`** |
-| **Stage 3:** `160`-Step Multi-Domain Contrastive RLVR + `100`-Step `Qwen4MoeMTP` Drafter Calibration | `1× H100 80/94GB` | `~66 GB` | `2.2 – 2.8 hrs` | **`$5.50 – $8.50`** |
-| **Stage 4:** 5-Arm Paired `vLLM` Eval (`Stock`, `Matched d=1`, `v4.1 @ d=1`, `T=2`, `T=3` across `7` suites) | `1× H100 80/94GB` | `~72 GB` | `1.8 – 2.4 hrs` | **`$4.50 – $7.50`** |
-| **Total (Single Clean End-to-End Run)** | **`1× H100 80/94GB`** | **`<= 72 GB`** | **`11.4 – 14.0 hrs`** | **`$28.50 – $42.50`** |
-| **Recommended R&D Budget (with 1 Tuning/Ablation Buffer)** | **`1× H100 80/94GB`** | **`<= 72 GB`** | **`~16 – 19 hrs`** | **`$45.00 – $60.00`** |
+| **Stage 0:** Env + `vllm/vllm-openai:qwen4` Gate + Zero-Contamination Audit | `1× H100 80/94GB` | `< 4 GB` | `0.15 hr` | **`$0.45`** |
+| **Stage 1:** On-Policy `vLLM` Trace Distillation (`~4,600` prompts $\times$ `k=3` @ `FULL_DECODE_ONLY` + verifiers) | `1× H100 80/94GB` | `~66 GB` | `1.0 – 1.4 hrs` | **`$2.70 – $4.20`** |
+| **Stage 2:** Streaming `FP8 -> 4-bit MLX` + `150`-Step Phase-A + `750`-Step Phase-B Open-Channel SFT + Joint `Qwen4MoeMTP` | `1× H100 80/94GB` | `~44 GB` | `2.2 – 2.8 hrs` | **`$6.00 – $8.80`** |
+| **Stage 3:** `150`-Step Multi-Domain Progressive Contrastive GSPO RLVR (`FULL_DECODE_ONLY` rollouts + MLX update) | `1× H100 80/94GB` | `~64 GB` | `1.1 – 1.5 hrs` | **`$3.00 – $4.50`** |
+| **Stage 4:** Paired 4-Arm `vLLM` Eval (`Stock`, `v4.1 @ d=1`, `T=2+CD`, `T=3+CD` across `7` suites + `LCBv6 all33`, `32k` cap) | `1× H100 80/94GB` | `~68 GB` | `0.8 – 1.2 hrs` | **`$2.20 – $3.60`** |
+| **Total (Single Clean End-to-End Run via `scripts/runpod_qwen4_35b_smart.py`)** | **`1× H100 80/94GB`** | **`<= 68 GB`** | **`5.2 – 7.0 hrs`** | **`$14.35 – $21.55`** |
+| **Recommended R&D Budget (with 1 Tuning/Ablation Buffer)** | **`1× H100 80/94GB`** | **`<= 68 GB`** | **`~8 – 10 hrs`** | **`$22.00 – $30.00`** |
 
 > **Optional Zero-Cloud-SFT Alternative:** Because [qwen4_exp_mlx.py](../qwen4_exp_mlx.py) mmap-streams `ngram-table.safetensors` directly from SSD, `4`-bit MLX Stage 2 SFT can also run locally on a `96–128 GB` Apple Silicon Mac (`~38 GB` unified memory peak), reducing cloud spend to **`~$17–$25` total** (Stage 1 `vLLM` trace distillation + Stage 3 RLVR + Stage 4 `vLLM` evaluation on H100).
 

@@ -221,6 +221,53 @@ class TestQwen435BLoopPyTorch(unittest.TestCase):
         self.assertEqual(out.dtype, torch.bfloat16)
 
 
+class TestQwen4ChatUtils(unittest.TestCase):
+    def test_qwen4_chat_utils_effort_batch_encoding_and_think_preservation(self):
+        from qwen4_chat_utils import (
+            decode_tokens_keep_think,
+            make_vllm_prompt,
+            normalize_effort_for_tok,
+            render_chat_ids,
+        )
+
+        class _MockQwen4Tokenizer:
+            def tokenize_segment(self, text: str, *, allow_special: bool = False):
+                if allow_special and "</think>" in text:
+                    return [248050]
+                return [ord(c) % 200 + 1 for c in text]
+
+            def apply_chat_template(self, messages, **kw):
+                if not kw.get("tokenize", False):
+                    raise ValueError("Qwen4Tokenizer requires tokenize=True")
+                en = kw.get("enable_thinking")
+                eff = kw.get("reasoning_effort")
+                if eff not in (None, "xhigh", "high", "low", "off"):
+                    raise ValueError(f"unsupported reasoning_effort: {eff}")
+                if en is False and eff not in (None, "off"):
+                    raise ValueError(f"conflict thinking settings: {en=} {eff=}")
+                return {"input_ids": [248045, 10, 11, 248049 if en else 12], "attention_mask": [1, 1, 1, 1]}
+
+            def decode(self, ids, skip_special_tokens: bool = False):
+                if skip_special_tokens:
+                    return "step 1\n42"
+                return "<think>\nstep 1\n</think>\n\n42<|im_end|>\n"
+
+        tok = _MockQwen4Tokenizer()
+        self.assertEqual(normalize_effort_for_tok(tok, True, "medium"), "high")
+        self.assertEqual(normalize_effort_for_tok(tok, False, "xhigh"), "off")
+
+        ids_think = render_chat_ids(
+            tok, [{"role": "user", "content": "hi"}], add_generation_prompt=True, enable_thinking=True, reasoning_effort="medium"
+        )
+        self.assertEqual(ids_think, [248045, 10, 11, 248049])
+        p_obj, plen = make_vllm_prompt(tok, "hi", enable_thinking=False, reasoning_effort="high")
+        self.assertEqual(p_obj, {"prompt_token_ids": [248045, 10, 11, 12]})
+        self.assertEqual(plen, 4)
+
+        dec = decode_tokens_keep_think(tok, [1, 2, 3], fallback_text="42")
+        self.assertEqual(dec, "<think>\nstep 1\n</think>\n\n42")
+
+
 class TestQwen435BMLXParity(unittest.TestCase):
     def test_mlx_qwen4_moe_35b_config_and_loop_parity(self):
         try:
@@ -231,11 +278,10 @@ class TestQwen435BMLXParity(unittest.TestCase):
         from looped_qwen38_flash import (
             DFLASH2_QWEN4_35B_DEFAULT_LAYERS,
             FlashLoopConfig,
-            HCCrossPassMixer,
             HCWorkspaceEntry,
             LoopedQwen4Moe,
         )
-        from qwen4_exp_mlx import Model, ModelArgs
+        from qwen4_exp_mlx import Model, ModelArgs, TextArgs
 
         cfg_40 = FlashLoopConfig.for_num_layers(40, delta_rms_match=True)
         self.assertEqual(cfg_40.core_start, 12)
@@ -245,12 +291,16 @@ class TestQwen435BMLXParity(unittest.TestCase):
 
         # Verify Qwen4-35B-A3B (`qwen4_moe`) config defaults
         args_35b = ModelArgs.from_dict({"model_type": "qwen4_moe", "text_config": {"model_type": "qwen4_moe_text"}})
-        self.assertEqual(args_35b.text_config.num_hidden_layers, 40)
-        self.assertEqual(args_35b.text_config.hidden_size, 2048)
-        self.assertEqual(args_35b.text_config.num_experts, 256)
-        self.assertEqual(args_35b.text_config.num_experts_per_tok, 8)
-        self.assertEqual(args_35b.text_config.hc_count, 4)
-        self.assertEqual(args_35b.text_config.hc_lowrank, 256)
+        tc_35b = TextArgs.from_dict(dict(args_35b.text_config))
+        self.assertEqual(tc_35b.num_hidden_layers, 40)
+        self.assertEqual(tc_35b.hidden_size, 2048)
+        self.assertEqual(tc_35b.linear_num_value_heads, 32)
+        self.assertEqual(tc_35b.num_experts, 256)
+        self.assertEqual(tc_35b.num_experts_per_tok, 8)
+        self.assertEqual(tc_35b.hc_count, 4)
+        self.assertEqual(tc_35b.hc_lowrank, 256)
+        self.assertEqual(tc_35b.ngram_vocab_size_base, 10_000_000)
+        self.assertEqual(tc_35b.make_ngram_vocab_size_divisible_by, 512)
 
         # Build miniature 40-layer Qwen4Moe trunk and verify T=1, d=1 control, T=3 open-channel, & PyTorch parity
         mini_dict = {
@@ -279,10 +329,9 @@ class TestQwen435BMLXParity(unittest.TestCase):
                 "indexer_budget": 32,
                 "indexer_compress_ratio": 4,
                 "ple_layer_ids": [2],
-                "ple_Token_dim": 16,
-                "ple_vocab_size": 256,
-                "ple_ngram_vocab_size": 512,
-                "ple_num_Ngrams": 2,
+                "ple_embed_dim": 64,
+                "ngram_vocab_size_base": 512,
+                "make_ngram_vocab_size_divisible_by": 64,
             },
         }
         base = Model(ModelArgs.from_dict(mini_dict))

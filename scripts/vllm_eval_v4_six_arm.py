@@ -621,7 +621,9 @@ def run_worker(args: argparse.Namespace) -> None:
         os.environ["VLLM_LOOPED_CD_REF"] = args.cd_ref
     os.environ["VLLM_LOOPED_CKPT"] = init_ckpt
 
-    tok = AutoTokenizer.from_pretrained(args.model)
+    from qwen4_chat_utils import decode_tokens_keep_think, load_tokenizer_safe, make_vllm_prompt
+
+    tok = load_tokenizer_safe(args.model)
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
     max_model_len = min(args.think_cap + 4096, 40960)
     max_num_seqs = 64 if vram_gb >= 120 else (28 if vram_gb >= 90 else 16)
@@ -633,16 +635,18 @@ def run_worker(args: argparse.Namespace) -> None:
     )
     topo_tag = f"T{1 if args.control_t1 else args.num_passes}_ctrl{int(args.control_t1)}"
     m_low = args.model.lower()
+    is_q4 = ("qwen4" in m_low) or ("flash" in m_low)
     loop_arch = (
         "LoopedQwen4MoeForCausalLM"
         if ("qwen4" in m_low and "flash" not in m_low)
         else ("LoopedQwen4ExpForCausalLM" if "flash" in m_low else "LoopedQwen3_5ForCausalLM")
     )
-    llm = LLM(
+    llm_kw: Dict[str, Any] = dict(
         model=args.model,
+        trust_remote_code=True,
         dtype="auto" if "fp8" in m_low else "bfloat16",
         max_model_len=max_model_len,
-        gpu_memory_utilization=0.92,
+        gpu_memory_utilization=0.90 if is_q4 else 0.92,
         max_num_seqs=max_num_seqs,
         enable_prefix_caching=False,
         compilation_config={
@@ -654,6 +658,13 @@ def run_worker(args: argparse.Namespace) -> None:
         worker_extension_cls="vllm_looped_qwen38.worker_ext.LoopedWorkerExtension",
         additional_config={"gdn_prefill_backend": "triton"},
     )
+    if is_q4:
+        try:
+            llm = LLM(**llm_kw, attention_config={"indexer_kv_dtype": "fp8"})
+        except TypeError:
+            llm = LLM(**llm_kw)
+    else:
+        llm = LLM(**llm_kw)
 
     hf_sync_repo = os.environ.get("VLLM_EVAL_HF_SYNC_REPO", "").strip()
     hf_sync_prefix = os.environ.get("VLLM_EVAL_HF_SYNC_PREFIX", "v4_open_channel").strip()
@@ -699,38 +710,34 @@ def run_worker(args: argparse.Namespace) -> None:
                 continue
 
             thinking = bool(scfg["thinking"])
+            eff_omega = float(omega) if thinking else 0.0
             if not args.control_t1:
+                llm.collective_rpc("set_loop_cd_omega", args=(eff_omega,))
                 llm.collective_rpc("set_loop_cd_thinking", args=(thinking,))
 
             items = scfg["items"]
-            prompts: List[str] = []
+            prompts: List[Any] = []
             sps: List[SamplingParams] = []
             for i, it in enumerate(items):
                 up = build_prompt_v4(sname, it)
-                kw: Dict[str, Any] = {
-                    "tokenize": False,
-                    "add_generation_prompt": True,
-                    "enable_thinking": thinking,
-                }
-                if thinking and scfg.get("effort"):
-                    kw["reasoning_effort"] = scfg["effort"]
-                try:
-                    p_str = tok.apply_chat_template([{"role": "user", "content": up}], **kw)
-                except TypeError:
-                    kw.pop("reasoning_effort", None)
-                    p_str = tok.apply_chat_template([{"role": "user", "content": up}], **kw)
-                plen = len(tok.encode(p_str, add_special_tokens=False))
+                p_obj, plen = make_vllm_prompt(
+                    tok,
+                    up,
+                    enable_thinking=thinking,
+                    reasoning_effort=scfg.get("effort") if thinking else None,
+                )
                 req_max = max(256, min(int(scfg["max_tokens"]), max_model_len - plen - 64))
                 sp_kw: Dict[str, Any] = {
                     "temperature": float(scfg["temp"]),
                     "top_p": float(scfg["top_p"]),
                     "max_tokens": req_max,
+                    "skip_special_tokens": False,
                 }
                 if int(scfg["top_k"]) > 0:
                     sp_kw["top_k"] = int(scfg["top_k"])
                 if float(scfg["temp"]) > 0.0:
                     sp_kw["seed"] = 42 + i
-                prompts.append(p_str)
+                prompts.append(p_obj)
                 sps.append(SamplingParams(**sp_kw))
 
             t0 = time.perf_counter()
@@ -748,7 +755,7 @@ def run_worker(args: argparse.Namespace) -> None:
                 fin = str(g.finish_reason or "stop")
                 if fin == "length":
                     n_len_trunc += 1
-                raw_txt = g.text
+                raw_txt = decode_tokens_keep_think(tok, g.token_ids, g.text)
                 full_txt = (
                     f"<think>\n{raw_txt}"
                     if (thinking and not raw_txt.lstrip().startswith("<think>"))
@@ -837,11 +844,15 @@ def run_worker(args: argparse.Namespace) -> None:
                 print(f"[hf-sync warn] {tag}: {exc}", flush=True)
 
 
-def aggregate_scorecard(out_dir: Path, arm_order: Sequence[str]) -> dict:
+def aggregate_scorecard(out_dir: Path, arm_order: Sequence[str], model_name: str = "") -> dict:
     sums: Dict[str, Dict[str, dict]] = {}
     for sp in sorted(out_dir.glob("*.summary.json")):
         d = json.loads(sp.read_text())
         sums.setdefault(d["arm"], {})[d["suite"]] = d
+
+    m_low = model_name.lower()
+    base_layers = 40 if ("qwen4" in m_low and "flash" not in m_low) else (48 if "flash" in m_low else 64)
+    title_model = "Qwen4-35B-A3B" if base_layers == 40 else ("Qwen3.8-Flash-Next" if base_layers == 48 else "Qwen3.8-27B")
 
     suite_order = [
         "bfcl_tool_calling",
@@ -855,7 +866,7 @@ def aggregate_scorecard(out_dir: Path, arm_order: Sequence[str]) -> dict:
     ]
     present_suites = [s for s in suite_order if any(s in sums.get(a, {}) for a in arm_order)]
     md_lines = [
-        "# Looped Qwen3.8-27B v4 Wide-Open-Channel — 6-Arm Non-Confounded Scorecard",
+        f"# Looped {title_model} v4.1 Wide-Open-Channel — Non-Confounded Scorecard",
         "",
         "| Arm | Layers | " + " | ".join(f"`{s}`" for s in present_suites) + " | Macro Avg (%) | Mean `tok/s` |",
         "|---|---:|" + "---:|" * (len(present_suites) + 2),
@@ -866,7 +877,7 @@ def aggregate_scorecard(out_dir: Path, arm_order: Sequence[str]) -> dict:
             continue
         ad = sums[arm]
         sample_rec = next(iter(ad.values()))
-        layers = 64 + 16 * (int(sample_rec["T"]) - 1)
+        layers = base_layers + 16 * (int(sample_rec["T"]) - 1)
         accs = [ad[s]["acc_pct"] for s in present_suites if s in ad]
         tps = [ad[s]["tok_per_sec"] for s in present_suites if s in ad]
         macro = round(sum(accs) / max(1, len(accs)), 2)
@@ -1047,7 +1058,7 @@ def main() -> None:
         "v41_t3",
         "v41_t3_cd015",
     ]
-    aggregate_scorecard(out_dir, ordered)
+    aggregate_scorecard(out_dir, ordered, model_name=args.model)
 
 
 if __name__ == "__main__":

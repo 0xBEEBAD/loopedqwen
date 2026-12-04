@@ -150,8 +150,10 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=128)
     ap.add_argument("--gpu-memory-utilization", type=float, default=0.88)
     ap.add_argument("--max-model-len", type=int, default=12288)
-    ap.add_argument("--temperature", type=float, default=0.6)
+    ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--top-k", type=int, default=20)
+    ap.add_argument("--min-think-chars", type=int, default=400, help="Drop degenerate ultra-short <think> traces")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--dry-run-pool", action="store_true", help="Assemble & zero-contamination-audit prompt pool without GPU")
     args = ap.parse_args()
@@ -180,11 +182,11 @@ def main() -> None:
                 done_ids.add(f"{row.get('id')}::{row.get('mode')}")
         print(f"[distill_qwen4_35b] Resuming with {len(done_ids)} existing records in {out_path}", flush=True)
 
-    from transformers import AutoTokenizer
+    from qwen4_chat_utils import decode_tokens_keep_think, load_tokenizer_safe, make_vllm_prompt
     from vllm import LLM, SamplingParams
 
-    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
-    llm = LLM(
+    tok = load_tokenizer_safe(args.model)
+    llm_kw = dict(
         model=args.model,
         trust_remote_code=True,
         gpu_memory_utilization=args.gpu_memory_utilization,
@@ -192,19 +194,27 @@ def main() -> None:
         enable_prefix_caching=True,
         compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
     )
+    try:
+        llm = LLM(**llm_kw, attention_config={"indexer_kv_dtype": "fp8"})
+    except TypeError:
+        llm = LLM(**llm_kw)
 
     sp_think = SamplingParams(
         n=max(1, args.k_think),
         temperature=args.temperature,
         top_p=args.top_p,
+        top_k=args.top_k,
         max_tokens=args.max_think_tokens,
+        skip_special_tokens=False,
         seed=args.seed,
     )
     sp_direct = SamplingParams(
         n=2,
         temperature=0.3,
         top_p=0.90,
+        top_k=20,
         max_tokens=args.max_direct_tokens,
+        skip_special_tokens=False,
         seed=args.seed + 1,
     )
 
@@ -224,16 +234,10 @@ def main() -> None:
             if not batch:
                 continue
 
-            rendered_think: List[str] = []
-            for it in batch:
-                msgs = [{"role": "user", "content": it["prompt"]}]
-                try:
-                    txt = tok.apply_chat_template(
-                        msgs, tokenize=False, add_generation_prompt=True, enable_thinking=True
-                    )
-                except TypeError:
-                    txt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-                rendered_think.append(txt)
+            rendered_think = [
+                make_vllm_prompt(tok, it["prompt"], enable_thinking=True, reasoning_effort="high")[0]
+                for it in batch
+            ]
 
             outs = llm.generate(rendered_think, sp_think, use_tqdm=False)
             ver_tasks: List[Tuple[int, int, dict, str, bool, int]] = []
@@ -244,8 +248,12 @@ def main() -> None:
                     total_gen_tokens += n_t
                     if comp.finish_reason != "stop":
                         continue
-                    cand_texts[(p_i, c_i)] = comp.text
-                    ver_tasks.append((p_i, c_i, it, comp.text, True, n_t))
+                    dec_txt = decode_tokens_keep_think(tok, comp.token_ids, comp.text)
+                    r_chk, a_chk = _split_think_and_answer(dec_txt)
+                    if len(r_chk) < args.min_think_chars or not a_chk:
+                        continue
+                    cand_texts[(p_i, c_i)] = dec_txt
+                    ver_tasks.append((p_i, c_i, it, dec_txt, True, n_t))
 
             ver_results = _verify_candidate_batch(ver_tasks)
             best_per_prompt: Dict[int, Tuple[int, str]] = {}
@@ -278,16 +286,10 @@ def main() -> None:
                     direct_candidates.append(it)
 
             if direct_candidates:
-                rendered_direct: List[str] = []
-                for it in direct_candidates:
-                    msgs = [{"role": "user", "content": it["prompt"]}]
-                    try:
-                        txt = tok.apply_chat_template(
-                            msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
-                        )
-                    except TypeError:
-                        txt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-                    rendered_direct.append(txt)
+                rendered_direct = [
+                    make_vllm_prompt(tok, it["prompt"], enable_thinking=False)[0]
+                    for it in direct_candidates
+                ]
                 d_outs = llm.generate(rendered_direct, sp_direct, use_tqdm=False)
                 d_tasks: List[Tuple[int, int, dict, str, bool, int]] = []
                 d_texts: Dict[Tuple[int, int], str] = {}
@@ -297,8 +299,9 @@ def main() -> None:
                         total_gen_tokens += n_t
                         if comp.finish_reason != "stop":
                             continue
-                        d_texts[(p_i, c_i)] = comp.text
-                        d_tasks.append((p_i, c_i, it, comp.text, False, n_t))
+                        dec_d = decode_tokens_keep_think(tok, comp.token_ids, comp.text)
+                        d_texts[(p_i, c_i)] = dec_d
+                        d_tasks.append((p_i, c_i, it, dec_d, False, n_t))
                 d_ver = _verify_candidate_batch(d_tasks)
                 best_direct: Dict[int, Tuple[int, str]] = {}
                 for p_i, c_i, ok, _, n_t in d_ver:

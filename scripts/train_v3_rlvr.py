@@ -394,24 +394,28 @@ def _vllm_subproc_generate(
 import json, os, sys, torch
 from vllm import LLM, ModelRegistry, SamplingParams
 from vllm.plugins import load_general_plugins
+from qwen4_chat_utils import decode_tokens_keep_think, load_tokenizer_safe
 
 in_path, out_path, T_str, use_override = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4] == "1"
 load_general_plugins()
 data = json.loads(open(in_path).read())
 m_low = data["model"].lower()
+is_q4 = ("qwen4" in m_low) or ("flash" in m_low)
 loop_arch = (
     "LoopedQwen4MoeForCausalLM"
     if ("qwen4" in m_low and "flash" not in m_low)
     else ("LoopedQwen4ExpForCausalLM" if "flash" in m_low else "LoopedQwen3_5ForCausalLM")
 )
 assert loop_arch in ModelRegistry.get_supported_archs()
+tok = load_tokenizer_safe(data["model"])
 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-max_num_seqs = 64 if vram_gb >= 110 else (36 if vram_gb >= 90 else 24)
+max_num_seqs = 64 if vram_gb >= 110 else (32 if vram_gb >= 90 else 20)
 kw = dict(
     model=data["model"],
+    trust_remote_code=True,
     dtype="auto" if "fp8" in m_low else "bfloat16",
     max_model_len=6144,
-    gpu_memory_utilization=0.93,
+    gpu_memory_utilization=0.90 if is_q4 else 0.93,
     max_num_seqs=max_num_seqs,
     enable_prefix_caching=True,
     compilation_config={
@@ -423,8 +427,14 @@ kw = dict(
 )
 if use_override:
     kw["hf_overrides"] = {"architectures": [loop_arch]}
-llm = LLM(**kw)
-sps = [SamplingParams(**d) for d in data["sp"]]
+if is_q4:
+    try:
+        llm = LLM(**kw, attention_config={"indexer_kv_dtype": "fp8"})
+    except TypeError:
+        llm = LLM(**kw)
+else:
+    llm = LLM(**kw)
+sps = [SamplingParams(**{**d, "skip_special_tokens": False}) for d in data["sp"]]
 outs = llm.generate(data["prompts"], sps)
 res = []
 for o in outs:
@@ -432,7 +442,7 @@ for o in outs:
     res.append({
         "prompt_token_ids": list(o.prompt_token_ids),
         "token_ids": list(g.token_ids),
-        "text": g.text,
+        "text": decode_tokens_keep_think(tok, g.token_ids, g.text),
         "finish": str(g.finish_reason or "stop"),
     })
 open(out_path, "w").write(json.dumps(res))
@@ -507,23 +517,23 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
             flush=True,
         )
 
-    tok = AutoTokenizer.from_pretrained(args.model)
+    from qwen4_chat_utils import load_tokenizer_safe, make_vllm_prompt
+
+    tok = load_tokenizer_safe(args.model)
     meta_list: List[dict] = []
-    t1_prompts: List[str] = []
+    t1_prompts: List[Any] = []
     t1_sps: List[dict] = []
 
     for i, prob in enumerate(selected_probs):
         thinking = True if prob.get("force_thinking") else (rng.random() < args.thinking_mix)
-        effort = rng.choice(("medium", "xhigh")) if thinking else None
+        effort = rng.choice(("high", "xhigh")) if thinking else None
         T_target = 2 if rng.random() < args.t2_prob else 3
-        kw: Dict[str, Any] = {"tokenize": False, "add_generation_prompt": True, "enable_thinking": thinking}
-        if thinking and effort:
-            kw["reasoning_effort"] = effort
-        try:
-            p_str = tok.apply_chat_template([{"role": "user", "content": prob["prompt"]}], **kw)
-        except TypeError:
-            kw.pop("reasoning_effort", None)
-            p_str = tok.apply_chat_template([{"role": "user", "content": prob["prompt"]}], **kw)
+        p_obj, _ = make_vllm_prompt(
+            tok,
+            prob["prompt"],
+            enable_thinking=thinking,
+            reasoning_effort=effort,
+        )
 
         max_tok = 3584 if thinking else 1280
         meta_list.append({
@@ -532,10 +542,10 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
             "thinking": thinking,
             "effort": effort,
             "T": T_target,
-            "prompt_str": p_str,
+            "prompt_str": p_obj,
             "max_tok": max_tok,
         })
-        t1_prompts.append(p_str)
+        t1_prompts.append(p_obj)
         t1_sps.append({"temperature": 0.0, "top_p": 1.0, "max_tokens": max_tok})
 
     tmp_dir = out_dir / "_tmp_vllm"
@@ -834,37 +844,72 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
     if not trajs:
         raise RuntimeError(f"No valid trajectories in {rollout_file}")
 
-    base, tok = load(args.model)
+    mlx_model_target = args.mlx_model or args.model
+    is_qwen4 = ("qwen4" in mlx_model_target.lower()) or ("qwen4" in args.model.lower()) or ("flash" in args.model.lower())
     resume_meta_p = Path(args.resume).with_suffix(".json")
-    if resume_meta_p.exists():
-        cfg = LoopConfig.from_metadata(
-            json.loads(resume_meta_p.read_text()),
-            num_passes=4,
-            deep_supervision=True,
-            grad_checkpoint=True,
-            max_passes=8,
-            control_t1=False,
-        )
+    if is_qwen4:
+        from looped_qwen38_flash import FlashLoopConfig, LoopedQwen38Flash
+        from qwen4_exp_mlx import load_qwen4_exp_model
+
+        base, tok = load_qwen4_exp_model(mlx_model_target)
+        n_l = len(base.language_model.model.layers)
+        if resume_meta_p.exists():
+            cfg = FlashLoopConfig.from_metadata(
+                json.loads(resume_meta_p.read_text()),
+                num_passes=4,
+                deep_supervision=True,
+                grad_checkpoint=True,
+                max_passes=8,
+                control_t1=False,
+            )
+        else:
+            cfg = FlashLoopConfig.for_num_layers(
+                n_l,
+                num_passes=4,
+                mode="gated_workspace",
+                mixer_rank=128,
+                entry_rank=128,
+                lora_rank=16,
+                lora_targets="routing_and_out",
+                deep_supervision=True,
+                grad_checkpoint=True,
+                max_passes=8,
+                delta_rms_match=True,
+            )
+        model = LoopedQwen38Flash(base, cfg)
+        no_wd_fn = LoopedQwen38Flash.is_no_weight_decay_key
     else:
-        cfg = LoopConfig(
-            num_passes=4,
-            mode="gated_workspace",
-            mixer_rank=128,
-            entry_rank=128,
-            lora_rank=16,
-            lora_targets="routing_and_out",
-            coda_lora_rank=16,
-            coda_lora_layers=12,
-            deep_supervision=True,
-            grad_checkpoint=True,
-            max_passes=8,
-        )
-    model = LoopedQwen38(base, cfg)
+        base, tok = load(mlx_model_target)
+        if resume_meta_p.exists():
+            cfg = LoopConfig.from_metadata(
+                json.loads(resume_meta_p.read_text()),
+                num_passes=4,
+                deep_supervision=True,
+                grad_checkpoint=True,
+                max_passes=8,
+                control_t1=False,
+            )
+        else:
+            cfg = LoopConfig(
+                num_passes=4,
+                mode="gated_workspace",
+                mixer_rank=128,
+                entry_rank=128,
+                lora_rank=16,
+                lora_targets="routing_and_out",
+                coda_lora_rank=16,
+                coda_lora_layers=12,
+                deep_supervision=True,
+                grad_checkpoint=True,
+                max_passes=8,
+            )
+        model = LoopedQwen38(base, cfg)
+        no_wd_fn = LoopedQwen38.is_no_weight_decay_key
     assert args.resume and Path(args.resume).exists(), f"Missing Stage 1B --resume: {args.resume}"
     model.load_adapters(args.resume, strict=False)
-    print(f"[rlvr-update] Warm-started from {args.resume}", flush=True)
+    print(f"[rlvr-update] Warm-started from {args.resume} (is_qwen4={is_qwen4})", flush=True)
 
-    mtp_file = resolve_mtp_file(args.model, args.mtp_weights)
+    mtp_file = resolve_mtp_file(mlx_model_target, args.mtp_weights)
     if mtp_file is not None and args.lam_mtp > 0.0:
         attach_mtp(model, mtp_weights_path=mtp_file, freeze_pretrained=True)
 
@@ -904,7 +949,6 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
     mx.clear_cache()
 
     model.train()
-    dflash_taps = _valid_dflash_taps(model)
     latent_all = build_train(100, seed=args.seed, difficulty="mixed")
     ret_bank = [x for x in latent_all if x["task"] == "ret"] + list(CODING_RETENTION_ITEMS)
     cot_items = load_cot_ret(args.cot_ret, 200) if Path(args.cot_ret).exists() else []
@@ -915,9 +959,9 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
 
     gate_state_keys = [k for k in params if not _is_lora(k) and k.endswith("g_state_base")]
     gate_gamma_keys = [k for k in params if not _is_lora(k) and k.endswith(".gamma")]
-    gate_wd_keys = [k for k in params if not _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)]
-    lora_wd_keys = [k for k in params if _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)]
-    lora_nowd_keys = [k for k in params if _is_lora(k) and LoopedQwen38.is_no_weight_decay_key(k)]
+    gate_wd_keys = [k for k in params if not _is_lora(k) and not no_wd_fn(k)]
+    lora_wd_keys = [k for k in params if _is_lora(k) and not no_wd_fn(k)]
+    lora_nowd_keys = [k for k in params if _is_lora(k) and no_wd_fn(k)]
     assigned = set(gate_state_keys) | set(gate_gamma_keys) | set(gate_wd_keys) | set(lora_wd_keys) | set(lora_nowd_keys)
     gate_slow_keys = [k for k in params if k not in assigned]
 
@@ -1005,7 +1049,20 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
 
         mtp_loss = mx.array(0.0)
         if need_mtp and hid_full is not None:
-            mtp_normed = model.mtp_forward(hid_full[:, prompt_len - 1 : -2, :], ids[:, prompt_len:-1], return_normed=True)
+            if is_qwen4:
+                mtp_normed = model.mtp_forward(
+                    hid_full[:, :-1, :],
+                    ids[:, 1:],
+                    pos_offset=1,
+                    logit_slice=slice(prompt_len - 1, -1),
+                    return_normed=True,
+                )
+            else:
+                mtp_normed = model.mtp_forward(
+                    hid_full[:, prompt_len - 1 : -2, :],
+                    ids[:, prompt_len:-1],
+                    return_normed=True,
+                )
             mtp_loss = model.chunked_lm_ce_loss(mtp_normed, ids[:, prompt_len + 1 :], chunk_size=64)
             total = total + lam_mtp * mtp_loss
 
@@ -1142,6 +1199,7 @@ def main() -> None:
     ap.add_argument("--phase", choices=["rollouts", "update", "all"], default="all")
     ap.add_argument("--vllm-python", default="/opt/vllm/bin/python")
     ap.add_argument("--model", default="Qwen/Qwen3.8-27B")
+    ap.add_argument("--mlx-model", default="", help="Optional local 4-bit MLX directory for update phase when --model is HF FP8")
     ap.add_argument("--resume", required=True, help="Stage 1B adapter safetensors")
     ap.add_argument("--mtp-weights", default="runs/v2_coder/model-mtp.safetensors")
     ap.add_argument("--rlvr-pool", default="data/v3_bugopt/rlvr_pool.jsonl")

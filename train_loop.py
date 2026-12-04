@@ -97,31 +97,15 @@ def _apply_template_safe(
     enable_thinking: bool,
     reasoning_effort: str = "medium",
 ) -> List[int]:
-    cand_kws = (
-        (
-            {"enable_thinking": True, "preserve_thinking": True, "reasoning_effort": reasoning_effort},
-            {"enable_thinking": True, "reasoning_effort": reasoning_effort},
-            {"enable_thinking": True},
-            {},
-        )
-        if enable_thinking
-        else (
-            {"enable_thinking": False},
-            {},
-        )
+    from qwen4_chat_utils import render_chat_ids
+
+    return render_chat_ids(
+        tok,
+        messages,
+        add_generation_prompt=add_generation_prompt,
+        enable_thinking=enable_thinking,
+        reasoning_effort=reasoning_effort,
     )
-    for extra_kw in cand_kws:
-        try:
-            return list(
-                tok.apply_chat_template(
-                    messages,
-                    add_generation_prompt=add_generation_prompt,
-                    **extra_kw,
-                )
-            )
-        except TypeError:
-            continue
-    return list(tok.apply_chat_template(messages, add_generation_prompt=add_generation_prompt))
 
 
 def _elide_reasoning_span(r_text: str, elide_frac: float, rng: Optional[random.Random] = None) -> Tuple[str, bool]:
@@ -208,22 +192,23 @@ def encode_supervised(
                 len(full_ids) <= len(prompt_ids) + 2
                 or full_ids[: len(prompt_ids)] != prompt_ids
             ):
-                tail_str = (
-                    tok.decode(prompt_ids[-6:]) if hasattr(tok, "decode") else ""
-                )
+                from qwen4_chat_utils import decode_tokens_keep_think, encode_text_with_specials
+
+                tail_str = decode_tokens_keep_think(tok, prompt_ids[-6:])
                 r_clean = r_raw.strip()
-                cont = (
-                    f"{r_clean}\n</think>\n\n{ans_text}"
-                    if "<think>" in tail_str
-                    else f"<think>\n{r_clean}\n</think>\n\n{ans_text}"
-                )
-                cont_ids = list(tok.encode(cont, add_special_tokens=False))
+                think_open = [] if "<think>" in tail_str else encode_text_with_specials(tok, "<think>\n", allow_special=True)
+                r_ids = encode_text_with_specials(tok, r_clean + "\n", allow_special=False)
+                think_close = encode_text_with_specials(tok, "</think>\n\n", allow_special=True)
+                a_ids = encode_text_with_specials(tok, ans_text, allow_special=False)
+                cont_ids = think_open + r_ids + think_close + a_ids
                 eos_id = getattr(tok, "eos_token_id", None)
                 if eos_id is not None and (not cont_ids or cont_ids[-1] != eos_id):
                     cont_ids.append(int(eos_id))
                 full_ids = prompt_ids + cont_ids
         else:
-            ans_ids = list(tok.encode(" " + ans_text.lstrip(), add_special_tokens=False))
+            from qwen4_chat_utils import encode_text_with_specials
+
+            ans_ids = encode_text_with_specials(tok, ans_text.lstrip(), allow_special=False)
             eos_id = getattr(tok, "eos_token_id", None)
             if eos_id is not None and (not ans_ids or ans_ids[-1] != eos_id):
                 ans_ids.append(int(eos_id))
