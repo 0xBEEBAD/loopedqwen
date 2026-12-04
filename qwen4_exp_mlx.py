@@ -1367,6 +1367,24 @@ class TextModel(nn.Module):
         return [QSACache(ratio, pos_offset=1)]
 
 
+QWEN4_35B_A3B_TEXT_DEFAULTS: Dict[str, Any] = {
+    "model_type": "qwen4_moe_text",
+    "hidden_size": 2048,
+    "num_hidden_layers": 40,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 2,
+    "head_dim": 256,
+    "hc_count": 4,
+    "hc_lowrank": 256,
+    "num_experts": 256,
+    "num_experts_per_tok": 8,
+    "moe_intermediate_size": 512,
+    "shared_expert_intermediate_size": 512,
+    "max_position_embeddings": 1_048_576,
+    "ple_layer_ids": [2],
+}
+
+
 @dataclass
 class ModelArgs(BaseModelArgs):
     model_type: str = "qwen4_exp"
@@ -1374,8 +1392,16 @@ class ModelArgs(BaseModelArgs):
 
     @classmethod
     def from_dict(cls, params: dict) -> "ModelArgs":
+        mtype = str(params.get("model_type") or "qwen4_exp")
         if "text_config" not in params:
-            return cls(model_type=params.get("model_type", "qwen4_exp"), text_config=params)
+            tc = dict(QWEN4_35B_A3B_TEXT_DEFAULTS) if mtype.startswith("qwen4_moe") else {}
+            tc.update(params)
+            return cls(model_type=mtype, text_config=tc)
+        if mtype.startswith("qwen4_moe") and isinstance(params.get("text_config"), dict):
+            merged_tc = dict(QWEN4_35B_A3B_TEXT_DEFAULTS)
+            merged_tc.update(params["text_config"])
+            params = dict(params)
+            params["text_config"] = merged_tc
         return super().from_dict(params)
 
 
@@ -1646,3 +1672,9 @@ def load_qwen4_exp_model(
 
     tok = AutoTokenizer.from_pretrained(str(path), local_files_only=True)
     return model, tok
+
+
+# Qwen4-35B-A3B (`model_type="qwen4_moe"`) public aliases
+Qwen4MoeTextModel = Qwen4ExpTextModel
+Qwen4MoeMTP = Qwen4ExpMTP
+load_qwen4_moe_model = load_qwen4_exp_model

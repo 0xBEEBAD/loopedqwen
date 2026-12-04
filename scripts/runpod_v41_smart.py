@@ -50,8 +50,8 @@ def main() -> None:
     ap.add_argument("--steps-rlvr", type=int, default=160)
     ap.add_argument("--steps-mtp", type=int, default=80)
     ap.add_argument("--max-hours", type=float, default=7.8, help="Hard self-destruct ceiling")
-    ap.add_argument("--eval-only", action="store_true", help="Skip SFT/RLVR and run focused v4.1 + v3.1 eval")
-    ap.add_argument("--only-arms", default="v41_t3_cd015,v41_t3,v31_t3_cd015,v41_d1_lora,v41_t2_cd020")
+    ap.add_argument("--eval-only", action="store_true", help="Skip SFT/RLVR and run focused v4.1 + v3.1 eval + MTP drafter")
+    ap.add_argument("--only-arms", default="v41_t3_cd015,v31_t3_cd015,v41_d1_lora,v41_t2_cd020")
     ap.add_argument("--worker-order", default="w3,w1,w2")
     ap.add_argument("--local-out", default="runs/v41_progressive")
     args = ap.parse_args()
@@ -164,6 +164,7 @@ mkdir -p /workspace/loopedqwen/tests /workspace/loopedqwen/runs/v41_progressive 
         files_to_upload = [
             "looped_qwen38.py",
             "train_loop.py",
+            "train_drafter.py",
             "scripts/run_mlx.py",
             "vllm_looped_qwen38/vllm_looped_qwen38/__init__.py",
             "vllm_looped_qwen38/vllm_looped_qwen38/layers.py",
@@ -179,6 +180,17 @@ mkdir -p /workspace/loopedqwen/tests /workspace/loopedqwen/runs/v41_progressive 
             assert scp_to(host, port, src_p, f"/workspace/loopedqwen/{rel}") == 0, f"Failed scp of {rel}"
 
         max_secs = int(args.max_hours * 3600)
+        mtp_block = f"""
+echo "================ STAGE 3: BF16 MTP Speculative Drafter Calibration ({args.steps_mtp} steps) ================"
+python3 -u train_drafter.py \\
+  --model Qwen/Qwen3.8-27B \\
+  --checkpoint "$V41_FINAL_CKPT" \\
+  --mtp-weights runs/v2_coder/model-mtp.safetensors \\
+  --code-data data/v3_bugopt/sft_train_2k.jsonl \\
+  --seq-len 1536 --mode mtp --depth 3 --steps {args.steps_mtp} \\
+  --out runs/v41_progressive/drafter_v41
+sync_hf_dir "runs/v41_progressive/drafter_v41" "{args.hf_out_prefix}/runs/drafter_v41"
+"""
         train_or_dl_block = f"""
 echo "=== Downloading completed v4.1 checkpoints from {args.hf_staging_repo}/{args.hf_out_prefix} ==="
 mkdir -p runs/v41_progressive/stage1_sft900 runs/v41_progressive/stage2_rlvr160
@@ -193,6 +205,7 @@ for sub, stem, dst in [
         p = hf_hub_download(repo_id='{args.hf_staging_repo}', filename=f'{args.hf_out_prefix}/runs/{{sub}}/{{stem}}{{ext}}')
         shutil.copy2(p, f'{{dst}}/{{stem}}{{ext}}')
 "
+/opt/vllm/bin/python -u scripts/verify_zero_contamination.py --scrub-in-place --strict
 V41_SFT_BEST="runs/v41_progressive/stage1_sft900/ckpt_best.safetensors"
 V41_FINAL_CKPT="runs/v41_progressive/stage2_rlvr160/ckpt_final.safetensors"
 """ if args.eval_only else f"""
@@ -287,17 +300,6 @@ python3 -u scripts/train_v3_rlvr.py \\
 sync_hf_dir "runs/v41_progressive/stage2_rlvr160" "{args.hf_out_prefix}/runs/stage2_rlvr160"
 
 V41_FINAL_CKPT="runs/v41_progressive/stage2_rlvr160/ckpt_final.safetensors"
-
-echo "================ STAGE 3: BF16 MTP Speculative Drafter Calibration ({args.steps_mtp} steps) ================"
-python3 -u train_drafter.py \\
-  --model Qwen/Qwen3.8-27B \\
-  --checkpoint "$V41_FINAL_CKPT" \\
-  --mtp-weights runs/v2_coder/model-mtp.safetensors \\
-  --code-data data/v3_bugopt/sft_train_2k.jsonl \\
-  --seq-len 1536 --mode mtp --depth 2 --steps {args.steps_mtp} \\
-  --memory-limit-gb "$TRAIN_MEM_GB" \\
-  --out runs/v41_progressive/drafter_v41
-sync_hf_dir "runs/v41_progressive/drafter_v41" "{args.hf_out_prefix}/runs/drafter_v41"
 """
 
         remote_script = f"""#!/usr/bin/env bash
@@ -433,6 +435,7 @@ export VLLM_EVAL_HF_SYNC_PREFIX="{args.hf_v4_prefix}"
 sync_hf_dir "runs/v4_open_channel/eval_6arm" "{args.hf_v4_prefix}/runs/eval_6arm"
 cp -f runs/v4_open_channel/eval_6arm/SCORECARD_V4.md runs/v41_progressive/SCORECARD_V41.md || true
 cp -f runs/v4_open_channel/eval_6arm/scorecard_v4.json runs/v41_progressive/scorecard_v41.json || true
+{mtp_block}
 sync_hf_dir "runs/v41_progressive" "{args.hf_out_prefix}/runs"
 
 echo "================ ALL V4.1 STAGES COMPLETE ================"

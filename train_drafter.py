@@ -154,6 +154,7 @@ def main():
     ap.add_argument("--kl-topk", type=int, default=128)
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--code-data", default=None)
+    ap.add_argument("--memory-limit-gb", type=float, default=0.0)
     ap.add_argument("--out", default="runs/v2_coder/drafter")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -164,6 +165,11 @@ def main():
     mx.random.seed(args.seed)
     if hasattr(mx, "set_cache_limit"):
         mx.set_cache_limit(8 * 1024**3)
+    if args.memory_limit_gb > 0 and hasattr(mx, "set_memory_limit"):
+        try:
+            mx.set_memory_limit(int(args.memory_limit_gb * (1024**3)))
+        except Exception:
+            pass
 
     from mlx_lm import load
 

@@ -70,6 +70,16 @@ def rms_per_stream(x: torch.Tensor, hc_count: int, eps: float = 1e-6) -> torch.T
     return rms.expand_as(grouped).reshape(x.shape)
 
 
+def rms_match_per_stream(src: torch.Tensor, ref: torch.Tensor, hc_count: int, eps: float = 1e-6) -> torch.Tensor:
+    """Scale each stream of `src` in FP32 to match the per-(token, stream) RMS of `ref`."""
+    d = src.shape[-1] // hc_count
+    sg = src.float().reshape(*src.shape[:-1], hc_count, d)
+    rg = ref.float().reshape(*ref.shape[:-1], hc_count, d)
+    s_rms = torch.sqrt(torch.mean(sg * sg, dim=-1, keepdim=True) + eps)
+    r_rms = torch.sqrt(torch.mean(rg * rg, dim=-1, keepdim=True) + eps)
+    return (sg * (r_rms / s_rms)).reshape(src.shape)
+
+
 class GroupedStandardRMSNorm(nn.Module):
     """Per-stream RMSNorm matching `qwen4_exp_mlx.GroupedRMSNorm(hc_count * hidden, hidden)`."""
 
@@ -102,6 +112,7 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         self.register_buffer("entry_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
         self.register_buffer("gs_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("gm_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self.register_buffer("rms_flag", torch.zeros(1, dtype=torch.float32))
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -112,6 +123,7 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         gs = tensors["workspace_entry.g_state_base"].float().clone()
         gm = tensors["workspace_entry.g_mix_base"].float().clone()
@@ -126,7 +138,8 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
             "entry_a_t": tensors["workspace_entry.entry_a"].float().t().contiguous(),
             "entry_b_t": tensors["workspace_entry.entry_b"].float().t().contiguous(),
             "gs_eff": torch.tanh(gs),
-            "gm_eff": gm,
+            "gm_eff": torch.tanh(gm) if delta_rms_match else gm,
+            "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
         }
         return _validate_staged_shapes(self, staged)
 
@@ -143,9 +156,15 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> None:
         staged = self.stage_from_ckpt(
-            tensors, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, max_slot=max_slot
+            tensors,
+            p_idx=p_idx,
+            rem_idx=rem_idx,
+            per_pass=per_pass,
+            max_slot=max_slot,
+            delta_rms_match=delta_rms_match,
         )
         self.commit_staged(staged, dev=self.gs_eff.device)
 
@@ -158,7 +177,9 @@ class HCPreFoldedWorkspaceEntry(nn.Module):
         s_hat = ns * rms_per_stream(af, self.hc_count, eps=1e-6)
         cat = torch.cat([ns, na], dim=-1)
         delta = (cat @ self.entry_a_t) @ self.entry_b_t
-        out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta
+        delta_matched = rms_match_per_stream(delta, af, self.hc_count, eps=1e-6)
+        delta_eff = delta + self.rms_flag * (delta_matched - delta)
+        out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta_eff
         return out.to(orig_dtype)
 
 
@@ -176,6 +197,7 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         self.register_buffer("mix_b_t", torch.zeros(eff_rank, hc_hidden, dtype=torch.float32))
         self.register_buffer("g_eff", torch.zeros(hc_hidden, dtype=torch.float32))
         self.register_buffer("dk_eff", torch.zeros(hc_hidden, dtype=torch.float32))
+        self.register_buffer("rms_flag", torch.zeros(1, dtype=torch.float32))
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -187,6 +209,7 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
         g = tensors[f"{pfx}gamma"].float().clone()
@@ -200,8 +223,9 @@ class HCPreFoldedCrossPassMixer(nn.Module):
             "norm.weight": tensors[f"{pfx}norm.weight"].float(),
             "mix_a_t": tensors[f"{pfx}mix_a"].float().t().contiguous(),
             "mix_b_t": tensors[f"{pfx}mix_b"].float().t().contiguous(),
-            "g_eff": g,
-            "dk_eff": dk,
+            "g_eff": torch.tanh(g) if delta_rms_match else g,
+            "dk_eff": torch.tanh(dk) if delta_rms_match else dk,
+            "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
         }
         return _validate_staged_shapes(self, staged)
 
@@ -219,9 +243,16 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> None:
         staged = self.stage_from_ckpt(
-            tensors, step_idx=step_idx, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, max_slot=max_slot
+            tensors,
+            step_idx=step_idx,
+            p_idx=p_idx,
+            rem_idx=rem_idx,
+            per_pass=per_pass,
+            max_slot=max_slot,
+            delta_rms_match=delta_rms_match,
         )
         self.commit_staged(staged, dev=self.g_eff.device)
 
@@ -230,7 +261,9 @@ class HCPreFoldedCrossPassMixer(nn.Module):
         u = self.norm(m_prev.float())
         delta = (u @ self.mix_a_t) @ self.mix_b_t
         xf = x.float()
-        out = xf + self.dk_eff * xf + self.g_eff * delta
+        delta_matched = rms_match_per_stream(delta, xf, self.hc_count, eps=1e-6)
+        delta_eff = delta + self.rms_flag * (delta_matched - delta)
+        out = xf + self.dk_eff * xf + self.g_eff * delta_eff
         return out.to(orig_dtype)
 
 

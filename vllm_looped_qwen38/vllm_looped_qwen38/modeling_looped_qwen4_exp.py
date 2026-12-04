@@ -65,12 +65,33 @@ from .modeling_looped_qwen3_5 import (
 logger = init_logger(__name__)
 
 
+def _default_qwen4_geometry_for_layers(num_layers: int) -> Tuple[int, int, int]:
+    """Return ``(core_start, core_end, coda_lora_layers)`` for 40L ``Qwen4-35B-A3B``
+    (`12, 28, 8`) or 48L ``Qwen3.8-Flash-Next`` (`16, 32, 8`).
+    """
+    n = int(num_layers)
+    if n == 40:
+        return (12, 28, 8)
+    if n == 48:
+        return (16, 32, 8)
+    blocks = max(3, n // 4)
+    pre_blocks = max(1, (blocks - max(1, round(blocks * 0.4))) // 2)
+    core_blocks = max(1, blocks - 2 * pre_blocks)
+    cs = pre_blocks * 4
+    ce = min(n - 4, (pre_blocks + core_blocks) * 4)
+    coda_l = max(4, ((n - ce) * 2 // 3 // 4) * 4 or min(8, n - ce))
+    return (cs, ce, coda_l)
+
+
 def _resolve_flash_loop_config(vllm_config: VllmConfig) -> LoopedRuntimeConfig:
+    hf_text = getattr(vllm_config.model_config, "hf_text_config", None)
+    num_layers = int(getattr(hf_text, "num_hidden_layers", 48) or 48)
+    cs, ce, coda_l = _default_qwen4_geometry_for_layers(num_layers)
     return resolve_loop_config(
         vllm_config,
-        default_core_start=16,
-        default_core_end=32,
-        default_coda_lora_layers=8,
+        default_core_start=cs,
+        default_core_end=ce,
+        default_coda_lora_layers=coda_l,
     )
 
 
@@ -366,21 +387,31 @@ def _attach_qwen4_layer_loras(
     return n_attached
 
 
-def build_qwen4_exp_classes():
-    """Dynamically bind onto `vllm.model_executor.models.qwen4_exp` when present."""
-    from vllm.model_executor.models import qwen4_exp as vq4
-
-    Qwen4ExpModel = vq4.Qwen4ExpModel
-    Qwen4ExpDecoderLayer = vq4.Qwen4ExpDecoderLayer
-    Qwen4ExpForCausalLMBase = (
-        getattr(vq4, "Qwen4ExpForCausalLM", None)
-        or getattr(vq4, "Qwen4ExpForCausalLMBase", None)
+def _build_qwen4_loop_classes(
+    *,
+    vq4_module: Any,
+    base_prefix: str,
+    looped_prefix: str,
+):
+    """Build ``(Looped*Model, Looped*ForCausalLM, Looped*ForConditionalGeneration)``
+    bound dynamically onto ``vllm.model_executor.models.qwen4_moe`` (`Qwen4-35B-A3B`)
+    or ``vllm.model_executor.models.qwen4_exp`` (`Qwen3.8-Flash-Next`).
+    """
+    BaseModelCls = getattr(vq4_module, f"{base_prefix}Model")
+    DecoderLayerCls = getattr(vq4_module, f"{base_prefix}DecoderLayer")
+    ForCausalLMBase = (
+        getattr(vq4_module, f"{base_prefix}ForCausalLM", None)
+        or getattr(vq4_module, f"{base_prefix}ForCausalLMBase", None)
     )
-    if Qwen4ExpForCausalLMBase is None:
+    if ForCausalLMBase is None:
         raise ImportError(
-            "vllm.model_executor.models.qwen4_exp lacks Qwen4ExpForCausalLM / Qwen4ExpForCausalLMBase"
+            f"{vq4_module.__name__} lacks {base_prefix}ForCausalLM / {base_prefix}ForCausalLMBase"
         )
-    Qwen4ExpForConditionalGenerationBase = vq4.Qwen4ExpForConditionalGeneration
+    ForConditionalGenerationBase = getattr(vq4_module, f"{base_prefix}ForConditionalGeneration")
+
+    model_cls_name = f"{looped_prefix}Model"
+    causal_cls_name = f"{looped_prefix}ForCausalLM"
+    cond_cls_name = f"{looped_prefix}ForConditionalGeneration"
 
     @support_torch_compile(
         dynamic_arg_dims={
@@ -390,13 +421,13 @@ def build_qwen4_exp_classes():
             "inputs_embeds": 0,
         }
     )
-    class LoopedQwen4ExpModel(Qwen4ExpModel):
+    class _LoopedQwen4Model(BaseModelCls):
         def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
             super().__init__(vllm_config=vllm_config, prefix=prefix)
             if get_tensor_model_parallel_world_size() != 1:
-                raise ValueError("LoopedQwen4ExpModel currently requires tensor_parallel_size == 1")
+                raise ValueError(f"{model_cls_name} currently requires tensor_parallel_size == 1")
             if get_pp_group().world_size != 1:
-                raise ValueError("LoopedQwen4ExpModel currently requires pipeline_parallel_size == 1")
+                raise ValueError(f"{model_cls_name} currently requires pipeline_parallel_size == 1")
 
             self.loop_cfg = _resolve_flash_loop_config(vllm_config)
             self._init_loop_cfg = replace(self.loop_cfg)
@@ -425,7 +456,7 @@ def build_qwen4_exp_classes():
                 persistent=False,
             )
 
-            layer_sig = inspect.signature(Qwen4ExpDecoderLayer.__init__)
+            layer_sig = inspect.signature(DecoderLayerCls.__init__)
             if T > 1:
                 for p in range(1, T):
                     pass_tag = chr(ord("a") + p)
@@ -443,7 +474,7 @@ def build_qwen4_exp_classes():
                             kwargs["layer_idx"] = lid
                         if "layer_type" in layer_sig.parameters:
                             kwargs["layer_type"] = self.config.layer_types[lid]
-                        extra_layer = Qwen4ExpDecoderLayer(**kwargs)
+                        extra_layer = DecoderLayerCls(**kwargs)
                         _share_qwen4_layer_base_modules(extra_layer, self.layers[lid])
                         pass_layers.append(extra_layer)
                         pass_mixers.append(
@@ -491,18 +522,19 @@ def build_qwen4_exp_classes():
 
         @torch.no_grad()
         def _zero_all_adapters(self) -> None:
-            ce = self.loop_cfg.core_end
+            cs, ce = self.loop_cfg.core_start, self.loop_cfg.core_end
             n_coda = min(self.loop_cfg.coda_lora_layers, len(self.layers) - ce)
+            base_lora_start = cs if self.loop_cfg.control_t1 else ce
             zero_loop_modules(
                 self.workspace_entries,
                 self.cross_pass_mixers,
                 self.loop_pass_layers,
-                self.layers[ce : ce + n_coda],
+                self.layers[base_lora_start : ce + n_coda],
                 residual_gates=self.residual_gates,
             )
 
         def load_loop_adapters(self, ckpt_override: Optional[str] = None) -> None:
-            if self.loop_cfg.num_passes <= 1:
+            if self.loop_cfg.num_passes <= 1 and not self.loop_cfg.control_t1:
                 return
             if self._loop_adapters_loaded and ckpt_override is None:
                 return
@@ -521,6 +553,8 @@ def build_qwen4_exp_classes():
                         ckpt_path=None,
                         t_max=None,
                         loop_cd_omega=0.0,
+                        control_t1=self.loop_cfg.control_t1,
+                        num_passes=1 if self.loop_cfg.control_t1 else self._init_loop_cfg.num_passes,
                     )
                     if ckpt_override is not None
                     else self.loop_cfg
@@ -534,9 +568,11 @@ def build_qwen4_exp_classes():
                     self, self.loop_cfg, dev, topology_frozen=self._loras_topology_frozen
                 )
                 logger.warning(
-                    "LoopedQwen4ExpModel running with num_passes=%d and no VLLM_LOOPED_CKPT; "
-                    "adapters remain zero-initialized (exact T=1 identity).",
+                    "%s running with num_passes=%d (control_t1=%s) and no VLLM_LOOPED_CKPT; "
+                    "adapters remain zero-initialized (exact Stock T=1 identity).",
+                    model_cls_name,
                     self.loop_cfg.num_passes,
+                    self.loop_cfg.control_t1,
                 )
                 self._loras_topology_frozen = True
                 self._loop_adapters_loaded = True
@@ -550,6 +586,10 @@ def build_qwen4_exp_classes():
             staged_cfg = replace(self.loop_cfg, ckpt_path=target_ckpt)
             if ckpt_override is not None:
                 refresh_loop_cfg_from_ckpt_json(staged_cfg, target_ckpt, defaults=self._init_loop_cfg)
+                if self.loop_cfg.control_t1:
+                    staged_cfg.control_t1 = True
+                    staged_cfg.num_passes = 1
+                    staged_cfg.loop_cd_omega = 0.0
             else:
                 staged_cfg.t_max = self.loop_cfg.t_max
 
@@ -573,58 +613,18 @@ def build_qwen4_exp_classes():
             )
             n_rg_slots = (max(rg_indices) + 1) if rg_indices else 0
 
-            for p in range(1, T):
-                p_idx = p - 1
-                rem_idx = T - 1 - p
-                if staged_cfg.mode == "gated_workspace":
-                    we = self.workspace_entries[p - 1]
-                    staged_we.append(
-                        (
-                            we,
-                            we.stage_from_ckpt(
-                                tensors,
-                                p_idx=p_idx,
-                                rem_idx=rem_idx,
-                                per_pass=staged_cfg.per_pass_conditioning,
-                                max_slot=max_slot,
-                            ),
-                        )
-                    )
-                elif staged_cfg.mode == "residual_refine":
-                    gm = self.residual_gates[p - 1]
-                    if n_rg_slots > 0:
-                        rg_slot = _clamp_slot(p_idx, n_rg_slots, max_slot)
-                        rk = f"residual_gates.{rg_slot}"
-                        if rk in tensors:
-                            g_val = tensors[rk].float()
-                            if tuple(g_val.shape) != tuple(gm.gate.shape):
-                                raise ValueError(
-                                    f"Residual gate shape mismatch for {rk}: "
-                                    f"expected {tuple(gm.gate.shape)}, got {tuple(g_val.shape)}"
-                                )
-                            staged_rg.append((gm, g_val))
+            if staged_cfg.control_t1:
+                # Single-pass d=1 LoRA control (40L for Qwen4-35B-A3B, 48L for Flash-Next):
+                # attach Core LoRAs (p_idx=0, rem_idx=0) directly onto base core layers
+                # with zero WorkspaceEntry / CrossPassMixer recurrence!
                 for i in range(ce - cs):
-                    mx_mod = self.cross_pass_mixers[p - 1][i]
-                    staged_mx.append(
-                        (
-                            mx_mod,
-                            mx_mod.stage_from_ckpt(
-                                tensors,
-                                step_idx=i,
-                                p_idx=p_idx,
-                                rem_idx=rem_idx,
-                                per_pass=staged_cfg.per_pass_conditioning,
-                                max_slot=max_slot,
-                            ),
-                        )
-                    )
                     n_l, commits = _plan_qwen4_layer_loras(
-                        self.loop_pass_layers[p - 1][i],
+                        self.layers[cs + i],
                         tensors,
                         key_prefix=f"core_steps.{i}.layer",
                         lora_alpha=staged_cfg.lora_alpha,
-                        p_idx=p_idx,
-                        rem_idx=rem_idx,
+                        p_idx=0,
+                        rem_idx=0,
                         per_pass=staged_cfg.per_pass_conditioning,
                         fp32_eval=staged_cfg.fp32_lora_eval,
                         dtype=dtype,
@@ -635,6 +635,71 @@ def build_qwen4_exp_classes():
                     )
                     total_loras += n_l
                     lora_commits.extend(commits)
+            else:
+                for p in range(1, T):
+                    p_idx = p - 1
+                    rem_idx = T - 1 - p
+                    if staged_cfg.mode == "gated_workspace":
+                        we = self.workspace_entries[p - 1]
+                        staged_we.append(
+                            (
+                                we,
+                                we.stage_from_ckpt(
+                                    tensors,
+                                    p_idx=p_idx,
+                                    rem_idx=rem_idx,
+                                    per_pass=staged_cfg.per_pass_conditioning,
+                                    max_slot=max_slot,
+                                    delta_rms_match=staged_cfg.delta_rms_match,
+                                ),
+                            )
+                        )
+                    elif staged_cfg.mode == "residual_refine":
+                        gm = self.residual_gates[p - 1]
+                        if n_rg_slots > 0:
+                            rg_slot = _clamp_slot(p_idx, n_rg_slots, max_slot)
+                            rk = f"residual_gates.{rg_slot}"
+                            if rk in tensors:
+                                g_val = tensors[rk].float()
+                                if tuple(g_val.shape) != tuple(gm.gate.shape):
+                                    raise ValueError(
+                                        f"Residual gate shape mismatch for {rk}: "
+                                        f"expected {tuple(gm.gate.shape)}, got {tuple(g_val.shape)}"
+                                    )
+                                staged_rg.append((gm, g_val))
+                    for i in range(ce - cs):
+                        mx_mod = self.cross_pass_mixers[p - 1][i]
+                        staged_mx.append(
+                            (
+                                mx_mod,
+                                mx_mod.stage_from_ckpt(
+                                    tensors,
+                                    step_idx=i,
+                                    p_idx=p_idx,
+                                    rem_idx=rem_idx,
+                                    per_pass=staged_cfg.per_pass_conditioning,
+                                    max_slot=max_slot,
+                                    delta_rms_match=staged_cfg.delta_rms_match,
+                                ),
+                            )
+                        )
+                        n_l, commits = _plan_qwen4_layer_loras(
+                            self.loop_pass_layers[p - 1][i],
+                            tensors,
+                            key_prefix=f"core_steps.{i}.layer",
+                            lora_alpha=staged_cfg.lora_alpha,
+                            p_idx=p_idx,
+                            rem_idx=rem_idx,
+                            per_pass=staged_cfg.per_pass_conditioning,
+                            fp32_eval=staged_cfg.fp32_lora_eval,
+                            dtype=dtype,
+                            device=dev,
+                            config=self.config,
+                            max_slot=max_slot,
+                            allow_new_wrappers=allow_new,
+                        )
+                        total_loras += n_l
+                        lora_commits.extend(commits)
 
             n_coda = min(staged_cfg.coda_lora_layers, len(self.layers) - ce)
             for j in range(n_coda):
@@ -684,10 +749,13 @@ def build_qwen4_exp_classes():
             self._loras_topology_frozen = True
             self._loop_adapters_loaded = True
             logger.info(
-                "Loaded LoopedQwen3.8-Flash-Next adapters from %s (T=%d, mode=%s, %d LoRA hooks, cd_omega=%.3f)",
+                "Loaded %s adapters from %s (T=%d, control_t1=%s, mode=%s, delta_rms=%s, %d LoRA hooks, cd_omega=%.3f)",
+                model_cls_name,
                 target_ckpt,
                 T,
+                self.loop_cfg.control_t1,
                 self.loop_cfg.mode,
+                self.loop_cfg.delta_rms_match,
                 total_loras,
                 float(self.cd_omega_buf.item()),
             )
@@ -837,7 +905,10 @@ def build_qwen4_exp_classes():
 
             return self.hyper_connection_mixer(hidden_states)
 
-    class LoopedQwen4ExpForCausalLM(Qwen4ExpForCausalLMBase):
+    _LoopedQwen4Model.__name__ = model_cls_name
+    _LoopedQwen4Model.__qualname__ = model_cls_name
+
+    class _LoopedQwen4ForCausalLM(ForCausalLMBase):
         hf_to_vllm_mapper = WeightsMapper(
             orig_to_new_prefix={
                 "model.language_model.": "model.",
@@ -848,7 +919,7 @@ def build_qwen4_exp_classes():
         )
 
         def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
-            # Initialize nn.Module directly (never super().__init__) so Qwen4ExpModel
+            # Initialize nn.Module directly (never super().__init__) so BaseModelCls
             # is instantiated ONCE with zero duplicate prefix registrations or 2x VRAM!
             nn.Module.__init__(self)
             config = vllm_config.model_config.hf_text_config
@@ -858,7 +929,7 @@ def build_qwen4_exp_classes():
             self.quant_config = getattr(vllm_config, "quant_config", None)
             self.config = config
 
-            self.model = LoopedQwen4ExpModel(
+            self.model = _LoopedQwen4Model(
                 vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
             )
 
@@ -929,28 +1000,34 @@ def build_qwen4_exp_classes():
         def set_loop_cd_thinking(self, thinking: bool) -> bool:
             return self.model.set_loop_cd_thinking(thinking)
 
-    class LoopedQwen4ExpForConditionalGeneration(Qwen4ExpForConditionalGenerationBase):
+    _LoopedQwen4ForCausalLM.__name__ = causal_cls_name
+    _LoopedQwen4ForCausalLM.__qualname__ = causal_cls_name
+
+    causal_attr = f"{base_prefix}ForCausalLM"
+    model_attr = f"{base_prefix}Model"
+
+    class _LoopedQwen4ForConditionalGeneration(ForConditionalGenerationBase):
         def __init__(self, *, vllm_config: VllmConfig, prefix: str = "model") -> None:
             # Swap vq4's language-model symbol during super().__init__ so the VLM
-            # base builds its vision tower + LoopedQwen4ExpForCausalLM ONCE with
+            # base builds its vision tower + _LoopedQwen4ForCausalLM ONCE with
             # zero duplicate static_forward_context layer prefixes!
-            had_causal = hasattr(vq4, "Qwen4ExpForCausalLM")
-            orig_causal = getattr(vq4, "Qwen4ExpForCausalLM", None)
-            orig_model = vq4.Qwen4ExpModel
-            vq4.Qwen4ExpForCausalLM = LoopedQwen4ExpForCausalLM
-            vq4.Qwen4ExpModel = LoopedQwen4ExpModel
+            had_causal = hasattr(vq4_module, causal_attr)
+            orig_causal = getattr(vq4_module, causal_attr, None)
+            orig_model = getattr(vq4_module, model_attr)
+            setattr(vq4_module, causal_attr, _LoopedQwen4ForCausalLM)
+            setattr(vq4_module, model_attr, _LoopedQwen4Model)
             try:
                 super().__init__(vllm_config=vllm_config, prefix=prefix)
             finally:
-                vq4.Qwen4ExpModel = orig_model
+                setattr(vq4_module, model_attr, orig_model)
                 if had_causal:
-                    vq4.Qwen4ExpForCausalLM = orig_causal
-                elif hasattr(vq4, "Qwen4ExpForCausalLM"):
-                    delattr(vq4, "Qwen4ExpForCausalLM")
+                    setattr(vq4_module, causal_attr, orig_causal)
+                elif hasattr(vq4_module, causal_attr):
+                    delattr(vq4_module, causal_attr)
 
-            if not isinstance(getattr(self, "language_model", None), LoopedQwen4ExpForCausalLM):
+            if not isinstance(getattr(self, "language_model", None), _LoopedQwen4ForCausalLM):
                 with self._mark_language_model(vllm_config):
-                    self.language_model = LoopedQwen4ExpForCausalLM(
+                    self.language_model = _LoopedQwen4ForCausalLM(
                         vllm_config=vllm_config, prefix=maybe_prefix(prefix, "language_model")
                     )
             self.make_empty_intermediate_tensors = (
@@ -966,10 +1043,46 @@ def build_qwen4_exp_classes():
         def set_loop_cd_thinking(self, thinking: bool) -> bool:
             return self.language_model.set_loop_cd_thinking(thinking)
 
+    _LoopedQwen4ForConditionalGeneration.__name__ = cond_cls_name
+    _LoopedQwen4ForConditionalGeneration.__qualname__ = cond_cls_name
+
     return (
-        LoopedQwen4ExpModel,
-        LoopedQwen4ExpForCausalLM,
-        LoopedQwen4ExpForConditionalGeneration,
+        _LoopedQwen4Model,
+        _LoopedQwen4ForCausalLM,
+        _LoopedQwen4ForConditionalGeneration,
+    )
+
+
+def build_qwen4_exp_classes():
+    """Dynamically bind onto ``vllm.model_executor.models.qwen4_exp`` when present."""
+    from vllm.model_executor.models import qwen4_exp as vq4
+
+    return _build_qwen4_loop_classes(
+        vq4_module=vq4,
+        base_prefix="Qwen4Exp",
+        looped_prefix="LoopedQwen4Exp",
+    )
+
+
+def build_qwen4_moe_classes():
+    """Dynamically bind onto ``vllm.model_executor.models.qwen4_moe`` (`Qwen4-35B-A3B`),
+    falling back seamlessly onto ``qwen4_exp`` when running on earlier vLLM wheels that
+    use ``qwen4_exp`` for the identical 4-stream HC + 3:1 GDN/QSA + MoE + PLE trunk.
+    """
+    import importlib
+
+    try:
+        vq4 = importlib.import_module("vllm.model_executor.models.qwen4_moe")
+        base_pfx = "Qwen4Moe" if hasattr(vq4, "Qwen4MoeModel") else "Qwen4Exp"
+    except ModuleNotFoundError:
+        from vllm.model_executor.models import qwen4_exp as vq4
+
+        base_pfx = "Qwen4Exp"
+
+    return _build_qwen4_loop_classes(
+        vq4_module=vq4,
+        base_prefix=base_pfx,
+        looped_prefix="LoopedQwen4Moe",
     )
 
 
@@ -983,5 +1096,15 @@ def __getattr__(name: str):
         globals()["LoopedQwen4ExpModel"] = m_cls
         globals()["LoopedQwen4ExpForCausalLM"] = c_cls
         globals()["LoopedQwen4ExpForConditionalGeneration"] = cg_cls
+        return globals()[name]
+    if name in (
+        "LoopedQwen4MoeModel",
+        "LoopedQwen4MoeForCausalLM",
+        "LoopedQwen4MoeForConditionalGeneration",
+    ):
+        m_cls, c_cls, cg_cls = build_qwen4_moe_classes()
+        globals()["LoopedQwen4MoeModel"] = m_cls
+        globals()["LoopedQwen4MoeForCausalLM"] = c_cls
+        globals()["LoopedQwen4MoeForConditionalGeneration"] = cg_cls
         return globals()[name]
     raise AttributeError(name)
