@@ -128,6 +128,8 @@ class LoopedRuntimeConfig:
     riccati_rho_guard: float = 0.0
     think_start_token_id: Optional[int] = None
     think_end_token_id: Optional[int] = None
+    delta_rms_match: bool = False
+    control_t1: bool = False
 
 
 def _effective_max_slot(loop_cfg: LoopedRuntimeConfig) -> Optional[int]:
@@ -154,6 +156,9 @@ _HF_VARIANT_PATHS = {
     "auto": ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"),
     "v3.1": ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"),
     "v3": ("ckpt_final.safetensors", "ckpt_final.json"),
+    "v4": ("v4/ckpt_final.safetensors", "v4/ckpt_final.json"),
+    "v4-sft": ("v4/sft_phase_b_ckpt_best.safetensors", "v4/sft_phase_b_ckpt_best.json"),
+    "v4.1": ("v4.1/ckpt_final.safetensors", "v4.1/ckpt_final.json"),
 }
 
 
@@ -237,8 +242,23 @@ def resolve_loop_config(
     lc = dict(meta.get("loop_config", meta))
     lc.update({k: v for k, v in raw.items() if k != "ckpt_path"})
 
+    env_ctrl = os.environ.get("VLLM_LOOPED_CONTROL_T1", "").strip()
+    control_t1 = (
+        (env_ctrl.lower() in ("1", "true", "yes", "on"))
+        if env_ctrl
+        else bool(lc.get("control_t1", False))
+    )
+    env_drms = os.environ.get("VLLM_LOOPED_DELTA_RMS_MATCH", "").strip()
+    delta_rms_match = (
+        (env_drms.lower() not in ("0", "false", "no", "off"))
+        if env_drms
+        else bool(lc.get("delta_rms_match", False))
+    )
+
     env_t = os.environ.get("VLLM_LOOPED_NUM_PASSES", "").strip()
-    if env_t:
+    if control_t1:
+        num_passes = 1
+    elif env_t:
         num_passes = int(env_t)
     elif "num_passes" in raw:
         num_passes = int(raw["num_passes"])
@@ -326,6 +346,8 @@ def resolve_loop_config(
         riccati_rho_guard=riccati_rho,
         think_start_token_id=think_start_id,
         think_end_token_id=think_end_id,
+        delta_rms_match=delta_rms_match,
+        control_t1=control_t1,
     )
 
 
@@ -348,6 +370,12 @@ def refresh_loop_cfg_from_ckpt_json(
     staged.lora_alpha = float(lc.get("lora_alpha", base.lora_alpha))
     staged.per_pass_conditioning = bool(lc.get("per_pass_conditioning", base.per_pass_conditioning))
     staged.fp32_lora_eval = bool(lc.get("fp32_lora_eval", base.fp32_lora_eval))
+    env_drms = os.environ.get("VLLM_LOOPED_DELTA_RMS_MATCH", "").strip()
+    staged.delta_rms_match = (
+        (env_drms.lower() not in ("0", "false", "no", "off"))
+        if env_drms
+        else bool(lc.get("delta_rms_match", False))
+    )
     raw_tmax = meta.get("T_max", lc.get("T_max", lc.get("t_max")))
     staged.t_max = int(raw_tmax) if raw_tmax is not None else (int(base.t_max) if base.t_max is not None else None)
 
@@ -728,18 +756,19 @@ class LoopedQwen3_5Model(Qwen3_5Model):
     @torch.no_grad()
     def _zero_all_adapters(self) -> None:
         """Zero all pre-allocated workspace/mixer/LoRA buffers in-place without mutating topology."""
-        ce = self.loop_cfg.core_end
+        cs, ce = self.loop_cfg.core_start, self.loop_cfg.core_end
         n_coda = min(self.loop_cfg.coda_lora_layers, len(self.layers) - ce)
+        base_lora_start = cs if self.loop_cfg.control_t1 else ce
         zero_loop_modules(
             self.workspace_entries,
             self.cross_pass_mixers,
             self.loop_pass_layers,
-            self.layers[ce : ce + n_coda],
+            self.layers[base_lora_start : ce + n_coda],
         )
 
     def load_loop_adapters(self, ckpt_override: Optional[str] = None) -> None:
         """Load `ckpt_*.safetensors` and pre-fold all pass gates & LoRAs atomically in-place."""
-        if self.loop_cfg.num_passes <= 1:
+        if self.loop_cfg.num_passes <= 1 and not self.loop_cfg.control_t1:
             return
         if self._loop_adapters_loaded and ckpt_override is None:
             return
@@ -758,6 +787,8 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                     ckpt_path=None,
                     t_max=None,
                     loop_cd_omega=0.0,
+                    control_t1=self.loop_cfg.control_t1,
+                    num_passes=1 if self.loop_cfg.control_t1 else self._init_loop_cfg.num_passes,
                 )
                 if ckpt_override is not None
                 else self.loop_cfg
@@ -771,9 +802,10 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                 self, self.loop_cfg, dev, topology_frozen=self._loras_topology_frozen
             )
             logger.warning(
-                "LoopedQwen3_5Model running with num_passes=%d but no VLLM_LOOPED_CKPT set; "
-                "all adapters remain zero-initialized (exact T=1 identity).",
+                "LoopedQwen3_5Model running with num_passes=%d (control_t1=%s) and no active checkpoint; "
+                "all adapters remain zero-initialized (exact Stock T=1 identity).",
                 self.loop_cfg.num_passes,
+                self.loop_cfg.control_t1,
             )
             self._loras_topology_frozen = True
             self._loop_adapters_loaded = True
@@ -787,6 +819,10 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         staged_cfg = replace(self.loop_cfg, ckpt_path=target_ckpt)
         if ckpt_override is not None:
             refresh_loop_cfg_from_ckpt_json(staged_cfg, target_ckpt, defaults=self._init_loop_cfg)
+            if self.loop_cfg.control_t1:
+                staged_cfg.control_t1 = True
+                staged_cfg.num_passes = 1
+                staged_cfg.loop_cd_omega = 0.0
         else:
             # Ensure initial load applies effective clamp_pass_idx + json fields cleanly
             staged_cfg.t_max = self.loop_cfg.t_max
@@ -803,44 +839,17 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         staged_mx: List[Tuple[PreFoldedCrossPassMixer, dict[str, torch.Tensor]]] = []
         lora_commits: List[Callable[[], None]] = []
 
-        for p in range(1, T):
-            p_idx = p - 1
-            rem_idx = T - 1 - p
-            we = self.workspace_entries[p - 1]
-            staged_we.append(
-                (
-                    we,
-                    we.stage_from_ckpt(
-                        tensors,
-                        p_idx=p_idx,
-                        rem_idx=rem_idx,
-                        per_pass=staged_cfg.per_pass_conditioning,
-                        max_slot=max_slot,
-                    ),
-                )
-            )
+        if staged_cfg.control_t1:
+            # Single-pass LoRA control (64 layers total): attach Core LoRAs (p_idx=0, rem_idx=0)
+            # directly onto base core layers L24..39 with zero inter-pass state mixing.
             for i in range(ce - cs):
-                mx = self.cross_pass_mixers[p - 1][i]
-                staged_mx.append(
-                    (
-                        mx,
-                        mx.stage_from_ckpt(
-                            tensors,
-                            step_idx=i,
-                            p_idx=p_idx,
-                            rem_idx=rem_idx,
-                            per_pass=staged_cfg.per_pass_conditioning,
-                            max_slot=max_slot,
-                        ),
-                    )
-                )
                 n_l, commits = _plan_layer_loras(
-                    self.loop_pass_layers[p - 1][i],
+                    self.layers[cs + i],
                     tensors,
                     key_prefix=f"core_steps.{i}.layer",
                     lora_alpha=staged_cfg.lora_alpha,
-                    p_idx=p_idx,
-                    rem_idx=rem_idx,
+                    p_idx=0,
+                    rem_idx=0,
                     per_pass=staged_cfg.per_pass_conditioning,
                     fp32_eval=staged_cfg.fp32_lora_eval,
                     dtype=dtype,
@@ -851,6 +860,57 @@ class LoopedQwen3_5Model(Qwen3_5Model):
                 )
                 total_loras += n_l
                 lora_commits.extend(commits)
+        else:
+            for p in range(1, T):
+                p_idx = p - 1
+                rem_idx = T - 1 - p
+                we = self.workspace_entries[p - 1]
+                staged_we.append(
+                    (
+                        we,
+                        we.stage_from_ckpt(
+                            tensors,
+                            p_idx=p_idx,
+                            rem_idx=rem_idx,
+                            per_pass=staged_cfg.per_pass_conditioning,
+                            max_slot=max_slot,
+                            delta_rms_match=staged_cfg.delta_rms_match,
+                        ),
+                    )
+                )
+                for i in range(ce - cs):
+                    mx = self.cross_pass_mixers[p - 1][i]
+                    staged_mx.append(
+                        (
+                            mx,
+                            mx.stage_from_ckpt(
+                                tensors,
+                                step_idx=i,
+                                p_idx=p_idx,
+                                rem_idx=rem_idx,
+                                per_pass=staged_cfg.per_pass_conditioning,
+                                max_slot=max_slot,
+                                delta_rms_match=staged_cfg.delta_rms_match,
+                            ),
+                        )
+                    )
+                    n_l, commits = _plan_layer_loras(
+                        self.loop_pass_layers[p - 1][i],
+                        tensors,
+                        key_prefix=f"core_steps.{i}.layer",
+                        lora_alpha=staged_cfg.lora_alpha,
+                        p_idx=p_idx,
+                        rem_idx=rem_idx,
+                        per_pass=staged_cfg.per_pass_conditioning,
+                        fp32_eval=staged_cfg.fp32_lora_eval,
+                        dtype=dtype,
+                        device=dev,
+                        config=self.config,
+                        max_slot=max_slot,
+                        allow_new_wrappers=allow_new,
+                    )
+                    total_loras += n_l
+                    lora_commits.extend(commits)
 
         # Stage coda LoRAs on layers ce .. ce + coda_lora_layers - 1 when T > 1
         n_coda_lora = min(staged_cfg.coda_lora_layers, len(self.layers) - ce)

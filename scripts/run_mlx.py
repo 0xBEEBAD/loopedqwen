@@ -27,6 +27,9 @@ DEFAULT_HF_ADAPTER_REPO = "sliderforthewin/Looped-Qwen3.8-27B"
 VARIANT_FILES = {
     "v3.1": ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"),
     "v3": ("ckpt_final.safetensors", "ckpt_final.json"),
+    "v4": ("v4/ckpt_final.safetensors", "v4/ckpt_final.json"),
+    "v4-sft": ("v4/sft_phase_b_ckpt_best.safetensors", "v4/sft_phase_b_ckpt_best.json"),
+    "v4.1": ("v4.1/ckpt_final.safetensors", "v4.1/ckpt_final.json"),
 }
 
 

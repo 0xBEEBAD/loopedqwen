@@ -1,5 +1,25 @@
 # Changelog
 
+## `v3.2.0` — `v4` / `v4.1` Open-Channel Recurrence, Progressive `T=3 < T=2 < d=1` Training, Zero-Contamination Gate, & `vLLM` AOT Cache Isolation (2026-12-03)
+
+### Highlights
+1. **`v4` Wide-Open-Channel Recurrence (`looped_qwen38.py`, `train_loop.py`, `vllm_looped_qwen38`):**
+   - Added opt-in per-token residual RMS matching (`--delta-rms-match` / `delta_rms_match: true`) in `WorkspaceEntry` + `CrossPassMixer` (MLX) and `PreFoldedWorkspaceEntry` + `PreFoldedCrossPassMixer` (`vLLM`, `< 3e-5` FP32 parity), resolving the `~55×` pre-norm residual stream scale mismatch that kept `v3.1` `|tanh(g_state)|` at `1.54%`.
+   - Added Two-Phase Open-Channel SFT controls (`--freeze-lora-steps`, `--anchor-dropout`, `--lam-margin`, `--state-margin`, `--train-control-t1`), physically decoupled gate optimizer groups + per-group gradient norm clipping (`g_state_base` vs. `g_mix_base` vs. `mixer.gamma` vs. `delta_kappa*`), and channel-contrastive GSPO RLVR (`--contrast-control-t1` in `scripts/train_v3_rlvr.py`).
+   - Published opt-in `v4` checkpoints (`VLLM_LOOPED_CKPT=v4` / `--variant v4`, `mean |tanh(g_state)| = 9.45%`, `max = 38.45%`) alongside full 8-arm `vLLM 0.34.0` benchmarks in [`docs/V4_OPEN_CHANNEL_SCORECARD.md`](docs/V4_OPEN_CHANNEL_SCORECARD.md), while keeping `v3.1` as default pending final `v4.1` evaluation.
+2. **`v4.1` Progressive `T=3 < T=2 < d=1` Margin, CoT Elision, Multi-Domain RLVR, & Truncation Fix (`train_loop.py`, `scripts/train_v3_rlvr.py`, `scripts/runpod_v41_smart.py`):**
+   - Added progressive pass-improvement hinge loss (`--lam-prog`, `--prog-margin`, enforcing $L_T \le L_{T-1} - m_{\text{prog}}$ alongside $L_T \le L_{d=1} - m_{\text{state}}$), `T >= 3` CoT-clause elision (`--elide-think-prob`, `--elide-think-frac`), and dual `state_gain_t2` + `prog_gain_t3` checkpoint selection guards.
+   - Removed the `--lam-stop` `</think>` penalty in `v4.1` after item-level `eval_6arm` forensics showed `v4` solved `95.2%–100.0%` of finished `<think>` traces (`39/40` on `LiveCodeBench v6`, `26/26` on `AIME 2024`, `23/24` on `AIME 2025`) while `--lam-stop 0.50` caused `20–33%` `28k`-cap truncations.
+   - Upgraded `scripts/train_v3_rlvr.py` with `--multi-domain` (`KodCode/LeetCode/MBPP` + multi-file bugfix + exact Olympiad math + independent treasury batch-settlement tools), `--contrast-t2` (`T=3 > T=2 > d=1` bonus), verified token-compression rewards vs. `d=1`, and per-group gradient clipping.
+   - Added right-sized `80–94 GB` Hopper pipeline runner `scripts/runpod_v41_smart.py` with VRAM-adaptive `max_num_seqs` & `seq_len`, `>= 80 MB/s` `/workspace` `fsync` preflight, `EXITED` preemption handling, and per-suite HF sync.
+3. **Strict Un-Subsampled Zero-Contamination Auditor (`scripts/verify_zero_contamination.py`):**
+   - Audits and scrubs (`--scrub-in-place --strict`) all SFT JSONLs, `rlvr_pool.jsonl`, `gsm8k_train.parquet`, and programmatic/RLVR task builders against `100%` of all `648` evaluation prompts across all 7 suites + full `LiveCodeBench v6` (`67,225` 8-grams, `762` exact hashes, `105` `HumanEval`/`HumanEvalFix` signatures).
+4. **`vLLM 0.34.0` Compile-Cache Isolation & Multi-Arm Hot-Swap Harness (`vllm_looped_qwen38`, `scripts/vllm_eval_v4_six_arm.py`):**
+   - Isolated `VLLM_CACHE_ROOT` per `(num_passes, control_t1)` topology in `vllm_looped_qwen38/__init__.py` to prevent `torch_aot_compile` graph hash collisions when switching between `control_t1` (`64L`) and looped (`80L`/`96L`) runs.
+   - Added `control_t1` (`VLLM_LOOPED_CONTROL_T1=1`) single-pass same-LoRA ablation mode, `LoopedAdapterHotSwapExtension` alias in `worker_ext.py`, non-confounded zero-restart multi-arm evaluator `scripts/vllm_eval_v4_six_arm.py` (`--v41-ckpt`, `--only-arms`, `--worker-order`, `enable_prefix_caching=False`), and `tests/test_v4_open_channel_parity.py`.
+
+---
+
 ## `v3.1.2` — Plugin `0.3.5` (Bonsai MTP Fix `0% → 78%`), Safe Pack Exporter, & `vLLM`/MLX Guards (2026-11-28)
 
 ### Key Improvements & Bug Fixes (`liblooped_qwen38` `v0.3.5`, PRs #1–#3)

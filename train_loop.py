@@ -124,6 +124,24 @@ def _apply_template_safe(
     return list(tok.apply_chat_template(messages, add_generation_prompt=add_generation_prompt))
 
 
+def _elide_reasoning_span(r_text: str, elide_frac: float, rng: Optional[random.Random] = None) -> Tuple[str, bool]:
+    """Compress intermediate `<think>` clauses so `T >= 3` must bridge skipped steps in latent passes."""
+    if elide_frac <= 0.0 or len(r_text) < 400:
+        return r_text, False
+    import re as _re
+
+    clauses = [c.strip() for c in _re.split(r"(?<=[.!?])\s+|\n{2,}", r_text.strip()) if c.strip()]
+    if len(clauses) < 7:
+        return r_text, False
+    n_drop = max(1, min(len(clauses) - 4, int(round(len(clauses) * float(elide_frac)))))
+    max_start = len(clauses) - 2 - n_drop
+    if max_start < 1:
+        return r_text, False
+    start = rng.randint(1, max_start) if rng is not None else max(1, max_start // 2)
+    kept = clauses[:start] + clauses[start + n_drop :]
+    return "\n".join(kept), True
+
+
 def encode_supervised(
     tok,
     item: dict,
@@ -132,6 +150,8 @@ def encode_supervised(
     enable_thinking: bool = False,
     reasoning_effort: str = "low",
     drop_truncated: bool = False,
+    elide_think_frac: float = 0.0,
+    rng: Optional[random.Random] = None,
 ) -> Optional[Tuple[mx.array, int]]:
     """Encode a supervised ``(prompt[, reasoning], answer)`` or ``messages`` item.
 
@@ -168,11 +188,12 @@ def encode_supervised(
         )
         ans_text = str(item.get("answer") or "")
         if use_think:
+            r_raw, _ = _elide_reasoning_span(str(item["reasoning"]), elide_think_frac, rng)
             full_msgs = user_msgs + [
                 {
                     "role": "assistant",
                     "content": ans_text,
-                    "reasoning_content": str(item["reasoning"]),
+                    "reasoning_content": r_raw,
                 }
             ]
             full_ids = _apply_template_safe(
@@ -190,7 +211,7 @@ def encode_supervised(
                 tail_str = (
                     tok.decode(prompt_ids[-6:]) if hasattr(tok, "decode") else ""
                 )
-                r_clean = str(item["reasoning"]).strip()
+                r_clean = r_raw.strip()
                 cont = (
                     f"{r_clean}\n</think>\n\n{ans_text}"
                     if "<think>" in tail_str
@@ -377,13 +398,18 @@ def build_step_loss(
     dflash_taps: Tuple[int, ...],
     stop_token_id: Optional[int] = None,
     lam_stop: float = 0.0,
+    lam_margin: float = 0.0,
+    state_margin: float = 0.02,
+    lam_prog: float = 0.0,
+    prog_margin: float = 0.01,
+    train_control_t1: bool = False,
 ):
     use_mtp = model.mtp is not None and lam_mtp > 0.0
     use_dflash = len(dflash_taps) > 0 and lam_dflash > 0.0
 
     def loss_fn(
         anchor: mx.array,
-        s0: mx.array,
+        s0: Optional[mx.array],
         ids: mx.array,
         prompt_len: int,
         weights: Sequence[float],
@@ -393,21 +419,33 @@ def build_step_loss(
         ref_top_lp: Optional[mx.array],
         ref_taps: Optional[Dict[int, mx.array]],
         ref_stop_lp: Optional[mx.array] = None,
+        force_carry: bool = False,
+        ce_anchor_only: Optional[mx.array] = None,
+        ce_prev_pass: Optional[mx.array] = None,
     ):
         T = len(weights)
         if is_ret:
             L = ids.shape[1]
             w_start = max(0, L - kl_window)
             l_slice = slice(w_start, L)
-            out = model.forward_from_stem(
-                anchor,
-                s0,
-                num_passes=T,
-                deep_supervision=False,
-                logit_slice=l_slice,
-                skip_lm_head=True,
-                capture_layers=dflash_taps if use_dflash else None,
-            )
+            if train_control_t1:
+                out = model.forward_control_t1(
+                    anchor,
+                    logit_slice=l_slice,
+                    skip_lm_head=True,
+                    capture_layers=dflash_taps if use_dflash else None,
+                )
+            else:
+                assert s0 is not None
+                out = model.forward_from_stem(
+                    anchor,
+                    s0,
+                    num_passes=T,
+                    deep_supervision=False,
+                    logit_slice=l_slice,
+                    skip_lm_head=True,
+                    capture_layers=dflash_taps if use_dflash else None,
+                )
             if use_dflash:
                 got_normed, got_taps = out
             else:
@@ -435,32 +473,48 @@ def build_step_loss(
         # Supervised coding / algorithmic step: slice target positions BEFORE lm_head
         # and use chunked checkpointed lm_head CE whenever dense logits aren't needed for KL
         ce_slice = slice(prompt_len - 1, -1)
-        decode_passes = [p for p, w in enumerate(weights) if w > 0]
         need_mtp = bool(use_mtp and (ids.shape[1] - prompt_len) >= 2)
         need_kl_logits = bool(ref_idx is not None and ref_top_lp is not None and lam_kl > 0.0)
         # Always keep skip_lm=True and use chunked_sparse_kl_loss so 248k-vocab
         # logits/grads never blow up VRAM at seq_len=2048..4096.
         skip_lm = True
-        single_final_pass = decode_passes == [T - 1]
-        out = model.forward_from_stem(
-            anchor,
-            s0,
-            num_passes=T,
-            deep_supervision=not single_final_pass,
-            decode_passes=None if single_final_pass else decode_passes,
-            logit_slice=ce_slice,
-            skip_lm_head=skip_lm,
-            return_hidden=need_mtp,
-        )
-        if need_mtp:
-            head_out, hid_full = out
+        if train_control_t1:
+            out = model.forward_control_t1(
+                anchor,
+                logit_slice=ce_slice,
+                skip_lm_head=skip_lm,
+                return_hidden=need_mtp,
+            )
+            if need_mtp:
+                head_out, hid_full = out
+            else:
+                head_out, hid_full = out, None
+            head_list = [head_out]
+            weights = [1.0]
         else:
-            head_out, hid_full = out, None
+            assert s0 is not None
+            decode_passes = [p for p, w in enumerate(weights) if w > 0]
+            single_final_pass = decode_passes == [T - 1]
+            out = model.forward_from_stem(
+                anchor,
+                s0,
+                num_passes=T,
+                deep_supervision=not single_final_pass,
+                decode_passes=None if single_final_pass else decode_passes,
+                logit_slice=ce_slice,
+                skip_lm_head=skip_lm,
+                return_hidden=need_mtp,
+                force_carry=force_carry,
+            )
+            if need_mtp:
+                head_out, hid_full = out
+            else:
+                head_out, hid_full = out, None
 
-        if single_final_pass:
-            head_list = [None] * (T - 1) + [head_out]
-        else:
-            head_list = head_out
+            if single_final_pass:
+                head_list = [None] * (T - 1) + [head_out]
+            else:
+                head_list = head_out
 
         tgt = ids[:, prompt_len:]
         total = mx.array(0.0)
@@ -471,6 +525,18 @@ def build_step_loss(
             ce = model.chunked_lm_ce_loss(h_or_lg, tgt, chunk_size=64)
             total = total + weights[p] * ce
             ce_terms.append(ce)
+
+        if (not train_control_t1) and lam_margin > 0.0 and ce_anchor_only is not None and ce_terms:
+            margin_pen = mx.maximum(
+                0.0, ce_terms[-1] - mx.stop_gradient(ce_anchor_only) + float(state_margin)
+            )
+            total = total + float(lam_margin) * margin_pen
+
+        if (not train_control_t1) and lam_prog > 0.0 and ce_prev_pass is not None and ce_terms:
+            prog_pen = mx.maximum(
+                0.0, ce_terms[-1] - mx.stop_gradient(ce_prev_pass) + float(prog_margin)
+            )
+            total = total + float(lam_prog) * prog_pen
 
         # Light self-distillation / anchor KL on final pass if teacher top-K provided
         kl = mx.array(0.0)
@@ -505,8 +571,8 @@ def build_step_loss(
     return loss_fn
 
 
-def lr_at(step: int, steps: int, warmup_frac: float = 0.05, min_ratio: float = 0.1) -> float:
-    w = max(1, int(steps * warmup_frac))
+def lr_at(step: int, steps: int, warmup_frac: float = 0.15, min_ratio: float = 0.1) -> float:
+    w = max(1, min(max(12, int(steps * warmup_frac)), max(1, steps // 2)))
     if step < w:
         return (step + 1) / w
     t = (step - w) / max(1, steps - w)
@@ -523,6 +589,87 @@ def sample_depth(rng: random.Random, max_train_passes: int = 4, t2_prob: float =
         return 2 if r < p2 else 3
     p3 = p2 + 0.70 * (1.0 - p2)
     return 2 if r < p2 else (3 if r < p3 else 4)
+
+
+def eval_state_gain_suite(
+    model: LoopedQwen38,
+    val_batches: Sequence[Tuple[mx.array, int]],
+    *,
+    train_control_t1: bool = False,
+) -> Dict[str, float]:
+    """Evaluate held-out token-weighted NLL across Base T=1, 1-Pass LoRA (anchor_only), T=2, and T=3."""
+    if not val_batches:
+        return {}
+    was_training = model.training
+    model.eval()
+    tot_tok = 0
+    sum_base = 0.0
+    sum_ao = 0.0
+    sum_t2 = 0.0
+    sum_t3 = 0.0
+    try:
+        for ids, plen in val_batches:
+            ntok = int(ids.shape[1] - plen)
+            if ntok <= 0:
+                continue
+            ce_slice = slice(plen - 1, -1)
+            tgt = ids[:, plen:]
+            anchor, s0, _ = model.compute_stem(ids)
+            # 1. Stock Base T=1
+            model._set_coda_lora_active(False)
+            h_base, _ = model._head(s0, coda_caches=None, ckpt=False, logit_slice=ce_slice, skip_lm_head=True)
+            ce_b = model.chunked_lm_ce_loss(h_base, tgt, chunk_size=64)
+            # 2. 1-Pass Same-LoRA (control_t1 == anchor_only at T=2)
+            h_ao = model.forward_control_t1(anchor, logit_slice=ce_slice, skip_lm_head=True)
+            ce_ao = model.chunked_lm_ce_loss(h_ao, tgt, chunk_size=64)
+            mx.eval(ce_b, ce_ao)
+            sum_base += float(ce_b.item()) * ntok
+            sum_ao += float(ce_ao.item()) * ntok
+            if not train_control_t1:
+                h_t2 = model.forward_from_stem(
+                    anchor, s0, num_passes=2, deep_supervision=False, logit_slice=ce_slice, skip_lm_head=True
+                )
+                ce_2 = model.chunked_lm_ce_loss(h_t2, tgt, chunk_size=64)
+                h_t3 = model.forward_from_stem(
+                    anchor, s0, num_passes=3, deep_supervision=False, logit_slice=ce_slice, skip_lm_head=True
+                )
+                ce_3 = model.chunked_lm_ce_loss(h_t3, tgt, chunk_size=64)
+                mx.eval(ce_2, ce_3)
+                sum_t2 += float(ce_2.item()) * ntok
+                sum_t3 += float(ce_3.item()) * ntok
+                del h_t2, h_t3, ce_2, ce_3
+            tot_tok += ntok
+            del anchor, s0, h_base, h_ao, ce_b, ce_ao
+        mx.clear_cache()
+    finally:
+        if was_training:
+            model.train()
+    if tot_tok == 0:
+        return {}
+    nll_base = sum_base / tot_tok
+    nll_ao = sum_ao / tot_tok
+    res: Dict[str, float] = {
+        "val_tokens": tot_tok,
+        "nll_base_t1": round(nll_base, 5),
+        "nll_control_t1": round(nll_ao, 5),
+    }
+    if not train_control_t1:
+        nll_t2 = sum_t2 / tot_tok
+        nll_t3 = sum_t3 / tot_tok
+        tot_gain_t2 = nll_base - nll_t2
+        state_gain_t2 = nll_ao - nll_t2
+        state_gain_t3 = nll_ao - nll_t3
+        prog_gain_t3 = nll_t2 - nll_t3
+        res.update({
+            "nll_t2": round(nll_t2, 5),
+            "nll_t3": round(nll_t3, 5),
+            "state_gain_t2": round(state_gain_t2, 5),
+            "state_gain_t3": round(state_gain_t3, 5),
+            "prog_gain_t3": round(prog_gain_t3, 5),
+            "state_share_t2": round(state_gain_t2 / tot_gain_t2, 4) if abs(tot_gain_t2) > 1e-6 else 0.0,
+        })
+    res.update(model.gate_diagnostics())
+    return res
 
 
 def main():
@@ -544,7 +691,20 @@ def main():
     ap.add_argument("--coda-lora-rank", type=int, default=16)
     ap.add_argument("--coda-lora-layers", type=int, default=12)
     ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--gate-lr", type=float, default=None, help="Dedicated LR for 1D inter-pass gates (g_state, g_mix, gamma, dkappa); defaults to --lr")
     ap.add_argument("--lora-lr", type=float, default=3e-5)
+    ap.add_argument("--delta-rms-match", action="store_true", help="v4 RMS-matched cross-pass delta scaling + 1/sqrt(r) B-init + tanh(gm/gamma/dkappa)")
+    ap.add_argument("--freeze-lora-steps", type=int, default=0, help="Phase A scaffold warmup: keep all Core/Coda LoRAs frozen for the first N steps")
+    ap.add_argument("--anchor-dropout", type=float, default=0.0, help="Probability of forcing full s_hat carry (dropping anchor identity path) during Phase B")
+    ap.add_argument("--lam-margin", type=float, default=0.0, help="Auxiliary state-margin hinge weight enforcing NLL(Looped) < NLL(1-Pass Same-LoRA)")
+    ap.add_argument("--state-margin", type=float, default=0.02, help="Target NLL margin (nats/tok) of Looped over 1-Pass Same-LoRA")
+    ap.add_argument("--lam-prog", type=float, default=0.0, help="Progressive pass-ladder hinge weight enforcing NLL(T) < NLL(T-1) for T >= 3")
+    ap.add_argument("--prog-margin", type=float, default=0.012, help="Target NLL margin (nats/tok) of pass T over pass T-1 for T >= 3")
+    ap.add_argument("--elide-think-prob", type=float, default=0.0, help="Probability of eliding intermediate <think> clauses on T >= 3 batches")
+    ap.add_argument("--elide-think-frac", type=float, default=0.20, help="Fraction of intermediate <think> clauses elided when triggered")
+    ap.add_argument("--train-control-t1", action="store_true", help="Train a matched Standalone T=1 LoRA control (64 layers, channel shut)")
+    ap.add_argument("--val-every", type=int, default=0, help="Run held-out state-gain validation every N steps (0 = disabled)")
+    ap.add_argument("--val-n", type=int, default=24, help="Number of held-out validation items for state-gain tracking")
     ap.add_argument("--lam-kl", type=float, default=0.1)
     ap.add_argument("--lam-mtp", type=float, default=0.15)
     ap.add_argument("--lam-dflash", type=float, default=0.02)
@@ -585,8 +745,15 @@ def main():
     from mlx_lm import load
 
     base, tok = load(args.model)
+    resume_drms = False
+    if args.resume:
+        rp_json = Path(args.resume).with_suffix(".json")
+        if rp_json.exists():
+            rmeta = json.loads(rp_json.read_text())
+            resume_drms = bool(rmeta.get("loop_config", rmeta).get("delta_rms_match", False))
+
     cfg = LoopConfig(
-        num_passes=args.max_train_passes,
+        num_passes=1 if args.train_control_t1 else args.max_train_passes,
         mode=args.mode,
         mixer_rank=args.mixer_rank,
         entry_rank=args.mixer_rank,
@@ -594,9 +761,12 @@ def main():
         lora_targets=args.lora_targets,
         coda_lora_rank=args.coda_lora_rank,
         coda_lora_layers=args.coda_lora_layers,
-        deep_supervision=True,
+        deep_supervision=not args.train_control_t1,
         grad_checkpoint=True,
         max_passes=max(8, args.max_train_passes),
+        delta_rms_match=bool(args.delta_rms_match or resume_drms),
+        anchor_dropout=float(args.anchor_dropout),
+        control_t1=bool(args.train_control_t1),
     )
     model = LoopedQwen38(base, cfg)
     if args.resume:
@@ -631,15 +801,19 @@ def main():
         flush=True,
     )
 
-    # Four clean optimizer groups separating LR (gates/mixers vs LoRA) and
-    # weight decay (2D projections get wd=0.01; 1D gates/norms/scales get wd=0.0).
+    # Physically grounded optimizer groups for v4 Open-Channel:
+    # 1. `g_state_base` ONLY gets `--gate-lr` (noise-free L39->L24 state carry interpolation).
+    # 2. `g_mix_base` gets `--lr` (co-paced 1:1 with `entry_a/b` as `entry_b @ entry_a` leaves random init).
+    # 3. `mixer.gamma` across N=16 core layers gets `--lr / sqrt(N)` (prevents 16x additive Gaussian mix shock).
+    # 4. `*_pass` / `*_rem` offsets, multiplicative `delta_kappa*`, and `.norm*` get `0.4 * --lr`
+    #    (eliminates 3x Adam sign-step pile-up and `(1 + tanh(dkappa))^16` residual norm amplification).
     params = model.trainable_state()
     def _is_lora_group(k: str) -> bool:
         return ("lora_" in k) or ("pass_delta" in k) or ("rem_delta" in k)
 
-    gate_nowd_keys = [
-        k for k in params if not _is_lora_group(k) and LoopedQwen38.is_no_weight_decay_key(k)
-    ]
+    gate_state_keys = [k for k in params if not _is_lora_group(k) and k.endswith("g_state_base")]
+    gate_gmix_keys = [k for k in params if not _is_lora_group(k) and k.endswith("g_mix_base")]
+    gate_gamma_keys = [k for k in params if not _is_lora_group(k) and k.endswith(".gamma")]
     gate_wd_keys = [
         k for k in params if not _is_lora_group(k) and not LoopedQwen38.is_no_weight_decay_key(k)
     ]
@@ -649,15 +823,33 @@ def main():
     lora_nowd_keys = [
         k for k in params if _is_lora_group(k) and LoopedQwen38.is_no_weight_decay_key(k)
     ]
-    # Ensure exact disjoint partition of all trainable keys
-    assigned = set(gate_nowd_keys) | set(gate_wd_keys) | set(lora_wd_keys) | set(lora_nowd_keys)
-    assert len(assigned) == len(gate_nowd_keys) + len(gate_wd_keys) + len(lora_wd_keys) + len(lora_nowd_keys)
-    for k in params:
-        if k not in assigned:
-            gate_nowd_keys.append(k)
+    assigned = (
+        set(gate_state_keys)
+        | set(gate_gmix_keys)
+        | set(gate_gamma_keys)
+        | set(gate_wd_keys)
+        | set(lora_wd_keys)
+        | set(lora_nowd_keys)
+    )
+    gate_slow_keys = [k for k in params if k not in assigned]
+
+    eff_gate_lr = float(args.gate_lr) if args.gate_lr is not None else float(args.lr)
+    n_mixers = max(1, len(gate_gamma_keys))
+    gamma_lr = float(args.lr) / math.sqrt(float(n_mixers))
+    slow_gate_lr = float(args.lr) * 0.4
+    if args.train_control_t1:
+        # Standalone T=1 LoRA never touches workspace_entry or cross_pass_mixers
+        gate_state_keys = []
+        gate_gmix_keys = []
+        gate_gamma_keys = []
+        gate_slow_keys = []
+        gate_wd_keys = []
 
     opt_groups = [
-        ("gate_nowd", gate_nowd_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.0), args.lr),
+        ("gate_state_nowd", gate_state_keys, optim.AdamW(learning_rate=eff_gate_lr, weight_decay=0.0), eff_gate_lr),
+        ("gate_gmix_nowd", gate_gmix_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.0), args.lr),
+        ("gate_gamma_nowd", gate_gamma_keys, optim.AdamW(learning_rate=gamma_lr, weight_decay=0.0), gamma_lr),
+        ("gate_slow_nowd", gate_slow_keys, optim.AdamW(learning_rate=slow_gate_lr, weight_decay=0.0), slow_gate_lr),
         ("gate_wd", gate_wd_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.01), args.lr),
         ("lora_wd", lora_wd_keys, optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.01), args.lora_lr),
         ("lora_nowd", lora_nowd_keys, optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.0), args.lora_lr),
@@ -665,6 +857,25 @@ def main():
     for _, keys, opt, _ in opt_groups:
         if keys:
             opt.init({k: params[k] for k in keys})
+
+    # Hold out deterministic validation slice for live state-gain tracking if requested
+    val_batches: List[Tuple[mx.array, int]] = []
+    if args.val_every > 0:
+        val_rng = random.Random(args.seed + 99991)
+        val_source = list(ext_coding[-min(80, len(ext_coding)) :] if len(ext_coding) > 80 else coding_items[:60])
+        if len(ext_coding) > 80:
+            ext_coding = ext_coding[:-80]
+        val_rng.shuffle(val_source)
+        for vc in val_source:
+            if len(val_batches) >= args.val_n:
+                break
+            v_think = bool(vc.get("reasoning"))
+            enc_v = encode_supervised(
+                tok, vc, min(args.seq_len, 2560), enable_thinking=v_think, reasoning_effort="medium", drop_truncated=True
+            )
+            if enc_v is not None:
+                val_batches.append(enc_v)
+        print(f"[val] Built {len(val_batches)} held-out validation sequences (disjoint from train)", flush=True)
 
     dflash_taps = _valid_dflash_taps(model)
     stop_toks = tok.encode("</think>", add_special_tokens=False)
@@ -679,6 +890,11 @@ def main():
         dflash_taps,
         stop_token_id=stop_token_id,
         lam_stop=args.lam_stop,
+        lam_margin=args.lam_margin,
+        state_margin=args.state_margin,
+        lam_prog=args.lam_prog,
+        prog_margin=args.prog_margin,
+        train_control_t1=args.train_control_t1,
     )
     loss_and_grad = nn.value_and_grad(model, loss_fn)
 
@@ -720,9 +936,19 @@ def main():
             log_path.write_text(("\n".join(kept) + "\n") if kept else "")
         print(f"[auto-resume] Restored exact trainer + AdamW state at step {start_step}/{args.steps}", flush=True)
 
+    val_log_path = out / "val.jsonl"
+    best_val_score = float("inf")
+    if args.val_every > 0 and val_batches and start_step == 0:
+        v0 = eval_state_gain_suite(model, val_batches, train_control_t1=args.train_control_t1)
+        v0["step"] = 0
+        with val_log_path.open("a") as vf:
+            vf.write(json.dumps(v0) + "\n")
+        print(f"[val step    0] {json.dumps(v0)}", flush=True)
+
     with log_path.open("a") as logf:
         for step in range(start_step, args.steps):
             t0 = time.time()
+            lora_frozen = bool(args.freeze_lora_steps > 0 and step < args.freeze_lora_steps and not args.train_control_t1)
             accum_grads: Dict[str, mx.array] = {
                 k: mx.zeros_like(v) for k, v in model.trainable_state().items()
             }
@@ -737,9 +963,17 @@ def main():
             n_fallbacks = 0
             for _ in range(micro_Target):
                 # Crucial fix: sample T across ALL depths {2..max} for BOTH task and retention!
-                T = args.force_passes if args.force_passes > 0 else sample_depth(rng, args.max_train_passes, args.t2_prob)
+                T = (
+                    1
+                    if args.train_control_t1
+                    else (
+                        args.force_passes
+                        if args.force_passes > 0
+                        else sample_depth(rng, args.max_train_passes, args.t2_prob)
+                    )
+                )
                 sampled_Ts.append(T)
-                weights = pass_weights(T, final_only=not args.multi_coda_ds)
+                weights = [1.0] if args.train_control_t1 else pass_weights(T, final_only=not args.multi_coda_ds)
                 use_think = rng.random() < args.thinking_mix
                 effort = rng.choice(efforts)
                 is_ret = rng.random() < args.ret_frac and bool(ret_bank or cot_items)
@@ -761,6 +995,15 @@ def main():
                     code_cut = ext_p + 0.54 * rem_p  # preserves 35/35/30 split when ext_p=0.35
                     encoded = None
                     chosen_think = use_think
+                    elide_frac_mb = (
+                        float(args.elide_think_frac)
+                        if (
+                            T >= 3
+                            and args.elide_think_prob > 0.0
+                            and rng.random() < args.elide_think_prob
+                        )
+                        else 0.0
+                    )
                     for _try in range(16):
                         r_pool = rng.random()
                         if ext_coding and r_pool < ext_p:
@@ -782,6 +1025,8 @@ def main():
                             enable_thinking=cand_think,
                             reasoning_effort=cand_effort,
                             drop_truncated=args.drop_truncated,
+                            elide_think_frac=elide_frac_mb if cand_think else 0.0,
+                            rng=rng,
                         )
                         if encoded is not None:
                             chosen_think = cand_think
@@ -790,6 +1035,7 @@ def main():
                     if encoded is None:
                         n_fallbacks += 1
                         chosen_think = False
+                        elide_frac_mb = 0.0
                         encoded = encode_supervised(
                             tok, rng.choice(latent_tasks), args.seq_len, enable_thinking=False
                         )
@@ -805,8 +1051,12 @@ def main():
                 # 2. Reuse s0 for T=1 teacher top-K logprobs OUTSIDE autograd!
                 ref_idx = ref_top_lp = ref_taps = ref_stop_lp = None
                 step_is_direct_sup = (not is_ret) and (not chosen_think)
-                want_sup_kl = (not is_ret) and args.lam_kl > 0.0 and (
-                    args.kl_on_all or (step_is_direct_sup and args.kl_on_direct)
+                mb_elided = (not is_ret) and chosen_think and (elide_frac_mb > 0.0)
+                want_sup_kl = (
+                    (not is_ret)
+                    and (not mb_elided)
+                    and args.lam_kl > 0.0
+                    and (args.kl_on_all or (step_is_direct_sup and args.kl_on_direct))
                 )
                 if is_ret:
                     L = ids.shape[1]
@@ -855,6 +1105,43 @@ def main():
                         else:
                             mx.eval(ref_idx, ref_top_lp)
                 del stem_cap
+                ce_ao_ref = None
+                ce_prev_ref = None
+                force_carry_mb = False
+                if (not is_ret) and (not args.train_control_t1) and (not lora_frozen):
+                    if args.anchor_dropout > 0.0 and rng.random() < args.anchor_dropout:
+                        force_carry_mb = True
+                    elif args.lam_margin > 0.0 or (T >= 3 and args.lam_prog > 0.0):
+                        was_tr = model.training
+                        model.eval()
+                        try:
+                            if args.lam_margin > 0.0:
+                                h_ao_m = model.forward_control_t1(
+                                    anchor, logit_slice=slice(prompt_len - 1, -1), skip_lm_head=True
+                                )
+                                ce_ao_ref = mx.stop_gradient(
+                                    model.chunked_lm_ce_loss(h_ao_m, ids[:, prompt_len:], chunk_size=64)
+                                )
+                                mx.eval(ce_ao_ref)
+                                del h_ao_m
+                            if T >= 3 and args.lam_prog > 0.0:
+                                assert s0 is not None
+                                h_prev_m = model.forward_from_stem(
+                                    anchor,
+                                    s0,
+                                    num_passes=T - 1,
+                                    deep_supervision=False,
+                                    logit_slice=slice(prompt_len - 1, -1),
+                                    skip_lm_head=True,
+                                )
+                                ce_prev_ref = mx.stop_gradient(
+                                    model.chunked_lm_ce_loss(h_prev_m, ids[:, prompt_len:], chunk_size=64)
+                                )
+                                mx.eval(ce_prev_ref)
+                                del h_prev_m
+                        finally:
+                            if was_tr:
+                                model.train()
                 mx.clear_cache()
 
                 # 3. Forward + backward ONLY through passes 1..T-1 + coda!
@@ -873,6 +1160,9 @@ def main():
                             ref_top_lp,
                             ref_taps,
                             ref_stop_lp,
+                            force_carry_mb,
+                            ce_ao_ref,
+                            ce_prev_ref,
                         )
                         flat_g = dict(tree_flatten(grads))
                         ce_terms, kl_v, mtp_v, tap_v = aux
@@ -899,29 +1189,66 @@ def main():
                 step_kls.append(float(kl_v.item()))
                 step_mtps.append(float(mtp_v.item()))
                 step_taps.append(float(tap_v.item()))
-                del anchor, s0, grads, flat_g, ref_idx, ref_top_lp, ref_taps
+                del anchor, s0, grads, flat_g, ref_idx, ref_top_lp, ref_taps, ce_ao_ref, ce_prev_ref
                 mx.clear_cache()
 
-            # Global gradient norm clip across all accumulated trainable tensors
+            # Zero inactive parameter groups BEFORE global gradient norm clip so frozen
+            # LoRA or frozen scaffold gradients never distort clip_scale on active params!
+            inactive_keys: List[str] = []
+            if lora_frozen:
+                inactive_keys.extend(lora_wd_keys)
+                inactive_keys.extend(lora_nowd_keys)
+            elif args.train_control_t1:
+                for k in accum_grads:
+                    if not _is_lora_group(k):
+                        inactive_keys.append(k)
+            for k in inactive_keys:
+                if k in accum_grads:
+                    accum_grads[k] = mx.zeros_like(accum_grads[k])
+
+            # Per-group gradient norm clipping (1.0 per active group) so large 2D projection
+            # gradients (`entry_a/b`, `mix_a/b`, `lora_a/b`) never throttle `g_state_base`!
             sq_sum = sum(mx.sum(g.astype(mx.float32) * g.astype(mx.float32)) for g in accum_grads.values())
             gnorm = mx.sqrt(sq_sum)
-            mx.eval(gnorm)
+            group_norms: Dict[str, mx.array] = {}
+            for gname, keys, _, _ in opt_groups:
+                if keys:
+                    gsq = sum(mx.sum(accum_grads[k].astype(mx.float32) * accum_grads[k].astype(mx.float32)) for k in keys if k in accum_grads)
+                    group_norms[gname] = mx.sqrt(gsq)
+            mx.eval(gnorm, *group_norms.values())
             gnorm_val = float(gnorm.item())
             loss_mean = sum(step_losses) / len(step_losses)
             if not math.isfinite(gnorm_val) or not math.isfinite(loss_mean):
                 raise RuntimeError(
                     f"Non-finite training state at step {step}: loss={loss_mean}, grad_norm={gnorm_val}"
                 )
-            clip_scale = mx.minimum(1.0, 1.0 / (gnorm + 1e-6))
-            clipped = {k: g * clip_scale for k, g in accum_grads.items()}
-
-            scale = lr_at(step, args.steps)
-            cur_params = model.trainable_state()
-            upd: Dict[str, mx.array] = {}
-            for _, keys, opt, base_lr in opt_groups:
+            clipped: Dict[str, mx.array] = {}
+            for gname, keys, _, _ in opt_groups:
                 if not keys:
                     continue
-                opt.learning_rate = base_lr * scale
+                g_clip = mx.minimum(1.0, 1.0 / (group_norms[gname] + 1e-6))
+                for k in keys:
+                    if k in accum_grads:
+                        clipped[k] = accum_grads[k] * g_clip
+
+            scale = lr_at(step, args.steps)
+            lora_scale = (
+                lr_at(
+                    step - args.freeze_lora_steps,
+                    max(1, args.steps - args.freeze_lora_steps),
+                )
+                if (args.freeze_lora_steps > 0 and step >= args.freeze_lora_steps)
+                else scale
+            )
+            cur_params = model.trainable_state()
+            upd: Dict[str, mx.array] = {}
+            for gname, keys, opt, base_lr in opt_groups:
+                if not keys:
+                    continue
+                if lora_frozen and gname.startswith("lora_"):
+                    continue
+                eff_s = lora_scale if gname.startswith("lora_") else scale
+                opt.learning_rate = base_lr * eff_s
                 upd.update(
                     opt.apply_gradients(
                         {k: clipped[k] for k in keys},
@@ -935,9 +1262,11 @@ def main():
             )
             mx.clear_cache()
 
+            gdiag = model.gate_diagnostics() if ((step + 1) % 10 == 0 or step == 0 or step + 1 == args.steps) else {}
             rec = {
                 "step": step,
                 "Ts": sampled_Ts,
+                "lora_frozen": lora_frozen,
                 "loss": loss_mean,
                 "kl": sum(step_kls) / len(step_kls),
                 "mtp_ce": sum(step_mtps) / len(step_mtps),
@@ -946,15 +1275,42 @@ def main():
                 "lr_scale": scale,
                 "sec": time.time() - t0,
                 "peak_gb": mx.get_peak_memory() / 1e9,
+                **gdiag,
             }
             logf.write(json.dumps(rec) + "\n")
             logf.flush()
+            gs_str = f" |gs|={gdiag['mean_abs_tanh_gs']:.4f}" if "mean_abs_tanh_gs" in gdiag else ""
             print(
                 f"step {step:4d} Ts={sampled_Ts} loss={rec['loss']:.4f} "
-                f"kl={rec['kl']:.4f} mtp={rec['mtp_ce']:.4f} gnorm={rec['grad_norm']:.3f} "
+                f"kl={rec['kl']:.4f} mtp={rec['mtp_ce']:.4f} gnorm={rec['grad_norm']:.3f}{gs_str} "
                 f"{rec['sec']:.1f}s peak={rec['peak_gb']:.2f}GB",
                 flush=True,
             )
+            if args.val_every > 0 and val_batches and ((step + 1) % args.val_every == 0 or step + 1 == args.steps):
+                vrec = eval_state_gain_suite(model, val_batches, train_control_t1=args.train_control_t1)
+                vrec["step"] = step + 1
+                with val_log_path.open("a") as vf:
+                    vf.write(json.dumps(vrec) + "\n")
+                print(f"[val step {step + 1:4d}] {json.dumps(vrec)}", flush=True)
+                if args.train_control_t1:
+                    score = vrec.get("nll_control_t1", 99.0)
+                elif args.lam_prog > 0.0:
+                    score = vrec.get("nll_t3", 99.0)
+                    if step + 1 >= max(20, args.freeze_lora_steps):
+                        if vrec.get("state_gain_t2", 0.0) <= 0.005 or vrec.get("prog_gain_t3", 0.0) <= 0.001:
+                            score += 0.25  # Guard both open-channel state gain and T=3 > T=2 progressive gain!
+                else:
+                    score = vrec.get("nll_t2", 99.0)
+                    if vrec.get("state_gain_t2", 0.0) <= 0.002 and step + 1 >= max(20, args.freeze_lora_steps):
+                        score += 0.25  # Never pick a shortcut checkpoint with closed channel as best!
+                if score < best_val_score:
+                    best_val_score = score
+                    bp = out / "ckpt_best.safetensors"
+                    model.save_adapters(
+                        str(bp),
+                        extra={"step": step + 1, "T_max": 1 if args.train_control_t1 else args.max_train_passes, "val": vrec},
+                    )
+                    print(f"  [val] New best checkpoint -> {bp} (score={score:.5f})", flush=True)
             if (step + 1) % args.ckpt_every == 0 or step + 1 == args.steps:
                 p = out / f"ckpt_{step + 1}.safetensors"
                 model.save_adapters(

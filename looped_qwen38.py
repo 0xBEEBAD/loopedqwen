@@ -297,6 +297,9 @@ class LoopConfig:
     loop_cd_ref: str = "prev"        # "prev" (m_{T-2}) | "first" (m_0)
     loop_cd_rms_match: bool = True
     loop_cd_thinking: bool = True
+    delta_rms_match: bool = False
+    anchor_dropout: float = 0.0
+    control_t1: bool = False
 
     def __post_init__(self):
         if self.core_start <= 0 or self.core_start >= self.core_end:
@@ -438,15 +441,23 @@ class WorkspaceEntry(nn.Module):
     is immediately full-rank (5120-d) so ``dL/dg_state != 0`` on step 0.
     """
 
-    def __init__(self, hidden: int, rank: int, max_extra_passes: int):
+    def __init__(
+        self,
+        hidden: int,
+        rank: int,
+        max_extra_passes: int,
+        delta_rms_match: bool = False,
+    ):
         super().__init__()
+        self.delta_rms_match = bool(delta_rms_match)
         self.norm_s = nn.RMSNorm(hidden)
         self.norm_a = nn.RMSNorm(hidden)
         eff_rank = min(rank, hidden)
+        b_scale = (1.0 / math.sqrt(eff_rank)) if self.delta_rms_match else 1e-3
         self.entry_a = (
             mx.random.normal((eff_rank, hidden * 2)) * (1.0 / math.sqrt(hidden * 2))
         ).astype(mx.float32)
-        self.entry_b = (mx.random.normal((hidden, eff_rank)) * 1e-3).astype(mx.float32)
+        self.entry_b = (mx.random.normal((hidden, eff_rank)) * b_scale).astype(mx.float32)
 
         self.g_state_base = mx.zeros((hidden,), dtype=mx.float32)
         self.g_mix_base = mx.zeros((hidden,), dtype=mx.float32)
@@ -464,12 +475,14 @@ class WorkspaceEntry(nn.Module):
         p_idx: Optional[int] = None,
         rem_idx: Optional[int] = None,
         max_slot: Optional[int] = None,
+        force_carry: bool = False,
     ) -> mx.array:
         af = anchor.astype(mx.float32)
         sf = s_prev.astype(mx.float32)
         ns = self.norm_s(sf)
         na = self.norm_a(af)
-        s_hat = _rms_match(ns, af)
+        ref_af = mx.stop_gradient(af) if self.delta_rms_match else af
+        s_hat = _rms_match(ns, ref_af)
 
         cat = mx.concatenate([ns, na], axis=-1)
         delta = (cat @ self.entry_a.T) @ self.entry_b.T
@@ -487,8 +500,12 @@ class WorkspaceEntry(nn.Module):
 
         # Clamp effective state interpolation to [-1, 1] softly via tanh around 0
         # while preserving exact 0 at init and linear slope 1 near 0.
-        gs_eff = mx.tanh(gs)
-        out = af + gs_eff * (s_hat - af) + gm * delta
+        gs_eff = mx.ones_like(gs) if force_carry else mx.tanh(gs)
+        if self.delta_rms_match:
+            delta_scaled = _rms_match(delta, ref_af)
+            out = af + gs_eff * (s_hat - af) + mx.tanh(gm) * delta_scaled
+        else:
+            out = af + gs_eff * (s_hat - af) + gm * delta
         return out.astype(anchor.dtype)
 
 
@@ -499,14 +516,22 @@ class CrossPassMixer(nn.Module):
     weight decay never shrinks the frozen residual stream toward zero.
     """
 
-    def __init__(self, hidden: int, rank: int, max_extra_passes: int = 0):
+    def __init__(
+        self,
+        hidden: int,
+        rank: int,
+        max_extra_passes: int = 0,
+        delta_rms_match: bool = False,
+    ):
         super().__init__()
+        self.delta_rms_match = bool(delta_rms_match)
         self.norm = nn.RMSNorm(hidden)
         eff_rank = min(rank, hidden)
+        b_scale = (1.0 / math.sqrt(eff_rank)) if self.delta_rms_match else 1e-3
         self.mix_a = (
             mx.random.normal((eff_rank, hidden)) * (1.0 / math.sqrt(hidden))
         ).astype(mx.float32)
-        self.mix_b = (mx.random.normal((hidden, eff_rank)) * 1e-3).astype(mx.float32)
+        self.mix_b = (mx.random.normal((hidden, eff_rank)) * b_scale).astype(mx.float32)
         self.gamma = mx.zeros((hidden,), dtype=mx.float32)
         self.delta_kappa = mx.zeros((hidden,), dtype=mx.float32)
         self.has_pass_gates = max_extra_passes > 0
@@ -537,7 +562,11 @@ class CrossPassMixer(nn.Module):
             ri = max(0, min(int(rem_idx), cap))
             g = g + self.gamma_pass[pi] + self.gamma_rem[ri]
             dk = dk + self.dkappa_pass[pi] + self.dkappa_rem[ri]
-        out = xf + dk * xf + g * delta
+        if self.delta_rms_match:
+            delta_scaled = _rms_match(delta, mx.stop_gradient(xf))
+            out = xf + mx.tanh(dk) * xf + mx.tanh(g) * delta_scaled
+        else:
+            out = xf + dk * xf + g * delta
         return out.astype(x.dtype)
 
 
@@ -634,7 +663,7 @@ class LoopedQwen38(nn.Module):
         self._wrapped_records: List[Tuple[nn.Module, str, LoRALinear]] = []
 
         self.workspace_entry = (
-            WorkspaceEntry(hidden, cfg.entry_rank, max_extra)
+            WorkspaceEntry(hidden, cfg.entry_rank, max_extra, delta_rms_match=cfg.delta_rms_match)
             if cfg.mode == "gated_workspace"
             else None
         )
@@ -648,7 +677,7 @@ class LoopedQwen38(nn.Module):
             steps.append(
                 CoreStep(
                     layer,
-                    CrossPassMixer(hidden, cfg.mixer_rank, max_extra),
+                    CrossPassMixer(hidden, cfg.mixer_rank, max_extra, delta_rms_match=cfg.delta_rms_match),
                     layer_loras,
                 )
             )
@@ -765,8 +794,11 @@ class LoopedQwen38(nn.Module):
             ArraysCache(size=2) if layer.is_linear else KVCache() for layer in layers
         ]
 
-    def make_loop_cache(self, num_passes: Optional[int] = None) -> List[Any]:
-        T = self.cfg.num_passes if num_passes is None else num_passes
+    def make_loop_cache(
+        self, num_passes: Optional[int] = None, *, control_t1: Optional[bool] = None
+    ) -> List[Any]:
+        use_ctrl = self.cfg.control_t1 if control_t1 is None else bool(control_t1)
+        T = 1 if use_ctrl else (self.cfg.num_passes if num_passes is None else num_passes)
         cache = self._new_cache_for(self.prelude)
         for _ in range(T):
             cache.extend(self._new_cache_for(self.core_layers))
@@ -899,6 +931,96 @@ class LoopedQwen38(nn.Module):
             pos = end
         return total / float(L * int(normed_h.shape[0]))
 
+    def compute_prelude(
+        self,
+        tokens: Optional[mx.array] = None,
+        input_embeddings: Optional[mx.array] = None,
+        capture_layers: Optional[Sequence[int]] = None,
+    ) -> Tuple[mx.array, Dict[int, mx.array]]:
+        """Run the 100%-frozen 24-layer prelude outside autograd (used by standalone T=1 LoRA)."""
+        was_training = self.training
+        if was_training:
+            self.eval()
+        try:
+            cap_set = set(capture_layers) if capture_layers else None
+            captured: Dict[int, mx.array] = {}
+            h = input_embeddings if input_embeddings is not None else self.embed_tokens(tokens)
+            h = self._run_group(
+                h,
+                self.prelude,
+                [None] * len(self.prelude),
+                ckpt=False,
+                base_layer_idx=0,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            anchor = mx.stop_gradient(h)
+            captured = {k: mx.stop_gradient(v) for k, v in captured.items()}
+            return anchor, captured
+        finally:
+            if was_training:
+                self.train()
+
+    def forward_control_t1(
+        self,
+        anchor: mx.array,
+        *,
+        logit_slice: Optional[slice] = None,
+        skip_lm_head: bool = False,
+        return_hidden: bool = False,
+        capture_layers: Optional[Sequence[int]] = None,
+        prelude_captured: Optional[Dict[int, mx.array]] = None,
+    ):
+        """Execute 1 single 64-layer pass (Prelude -> Core[LoRA ON, p_idx=0, rem_idx=0] -> Coda[LoRA ON])
+        with WorkspaceEntry and CrossPassMixers completely bypassed (inter-pass channel shut).
+        """
+        cfg = self.cfg
+        ckpt = bool(self.training and cfg.grad_checkpoint)
+        max_slot = cfg.max_trained_slot
+        cap_set = set(capture_layers) if capture_layers else None
+        captured: Dict[int, mx.array] = dict(prelude_captured or {})
+
+        self._set_core_lora_active(True)
+        for step in self.core_steps:
+            step.bind_pass_context(0, 0, max_slot=max_slot)
+
+        def _make_t1_core_runner(step_obj: CoreStep, mask_arg):
+            def _fn(x_in: mx.array):
+                step_obj.bind_pass_context(0, 0, max_slot=max_slot)
+                return step_obj.layer(x_in, mask=mask_arg, cache=None)
+            return _fn
+
+        fa_mask, ssm_mask = self._masks(anchor, self.core_layers, [None] * len(self.core_layers))
+        out = anchor
+        for i, step in enumerate(self.core_steps):
+            mask = ssm_mask if step.layer.is_linear else fa_mask
+            if ckpt:
+                out = mx.checkpoint(_make_t1_core_runner(step, mask))(out)
+            else:
+                step.bind_pass_context(0, 0, max_slot=max_slot)
+                out = step.layer(out, mask=mask, cache=None)
+            lid = cfg.core_start + i
+            if cap_set is not None and lid in cap_set:
+                bridge = self.dflash_bridges.get(f"layer_{lid}")
+                captured[lid] = bridge(out) if bridge is not None else out
+
+        self._set_coda_lora_active(True)
+        logits, hidden_out = self._head(
+            out,
+            coda_caches=None,
+            ckpt=ckpt,
+            logit_slice=logit_slice,
+            skip_lm_head=skip_lm_head,
+            return_hidden=return_hidden,
+            capture_set=cap_set,
+            captured=captured,
+        )
+        return self._pack_outputs(
+            logits,
+            hidden_out=hidden_out if return_hidden else None,
+            captured=captured if capture_layers is not None else None,
+        )
+
     def compute_stem(
         self,
         tokens: Optional[mx.array] = None,
@@ -1000,6 +1122,8 @@ class LoopedQwen38(nn.Module):
         capture_layers: Optional[Sequence[int]] = None,
         stem_captured: Optional[Dict[int, mx.array]] = None,
         ablate_adapters: Optional[bool] = None,
+        anchor_only: bool = False,
+        force_carry: bool = False,
     ):
         """Execute passes ``p = 1..T-1`` + coda starting from precomputed ``(anchor, s0)``."""
         cfg = self.cfg
@@ -1033,6 +1157,8 @@ class LoopedQwen38(nn.Module):
                     pass_caches=[None] * len(self.core_layers),
                     ckpt=ckpt,
                     ablate=ablate,
+                    anchor_only=anchor_only,
+                    force_carry=force_carry,
                     capture_set=pass_cap,
                     captured=captured,
                 )
@@ -1093,18 +1219,26 @@ class LoopedQwen38(nn.Module):
         pass_caches: List[Any],
         ckpt: bool,
         ablate: bool,
+        anchor_only: bool = False,
+        force_carry: bool = False,
         capture_set: Optional[set] = None,
         captured: Optional[Dict[int, mx.array]] = None,
     ) -> mx.array:
         cfg = self.cfg
         max_slot = cfg.max_trained_slot
-        if cfg.mode == "gated_workspace":
+        if anchor_only:
+            x = anchor
+        elif cfg.mode == "gated_workspace":
             if ablate:
                 x = anchor
             elif ckpt and self.workspace_entry is not None:
-                x = checkpoint_module(self.workspace_entry)(anchor, m_prev, p_idx, rem_idx, max_slot)
+                x = checkpoint_module(self.workspace_entry)(
+                    anchor, m_prev, p_idx, rem_idx, max_slot, force_carry
+                )
             else:
-                x = self.workspace_entry(anchor, m_prev, p_idx, rem_idx, max_slot=max_slot)
+                x = self.workspace_entry(
+                    anchor, m_prev, p_idx, rem_idx, max_slot=max_slot, force_carry=force_carry
+                )
         elif cfg.mode == "anchor_reset":
             x = anchor
         else:  # residual_refine
@@ -1115,6 +1249,10 @@ class LoopedQwen38(nn.Module):
         for i, (step, step_cache) in enumerate(zip(self.core_steps, pass_caches)):
             if ablate:
                 mask = ssm_mask if step.layer.is_linear else fa_mask
+                out = step.layer(out, mask=mask, cache=step_cache)
+            elif anchor_only:
+                mask = ssm_mask if step.layer.is_linear else fa_mask
+                step.bind_pass_context(p_idx, rem_idx, max_slot=max_slot)
                 out = step.layer(out, mask=mask, cache=step_cache)
             elif ckpt:
                 out = checkpoint_module(step)(
@@ -1153,9 +1291,75 @@ class LoopedQwen38(nn.Module):
         decode_passes: Optional[Sequence[int]] = None,
         cut_frozen: bool = True,
         ablate_adapters: Optional[bool] = None,
+        control_t1: Optional[bool] = None,
     ):
         cfg = self.cfg
         ablate = self.ablate_adapters if ablate_adapters is None else ablate_adapters
+        use_ctrl = cfg.control_t1 if control_t1 is None else bool(control_t1)
+        if use_ctrl:
+            if cache_prelude and cache is None:
+                anchor, pre_cap = self.compute_prelude(
+                    tokens=tokens,
+                    input_embeddings=input_embeddings,
+                    capture_layers=[l for l in capture_layers if l < cfg.core_start]
+                    if capture_layers is not None
+                    else None,
+                )
+                return self.forward_control_t1(
+                    anchor,
+                    logit_slice=logit_slice,
+                    return_hidden=return_hidden,
+                    capture_layers=capture_layers,
+                    prelude_captured=pre_cap,
+                )
+            pre_c, core_c, coda_c = (
+                self._split_cache(cache, 1) if cache is not None else (None, None, None)
+            )
+            cap_set = set(capture_layers) if capture_layers else None
+            captured: Dict[int, mx.array] = {}
+            h = input_embeddings if input_embeddings is not None else self.embed_tokens(tokens)
+            h = self._run_group(
+                h,
+                self.prelude,
+                pre_c or [None] * len(self.prelude),
+                ckpt=False,
+                base_layer_idx=0,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            if self.training and cut_frozen:
+                h = mx.stop_gradient(h)
+            self._set_core_lora_active(not ablate)
+            max_slot = cfg.max_trained_slot
+            for step in self.core_steps:
+                step.bind_pass_context(0, 0, max_slot=max_slot)
+            pass_caches = core_c[0] if core_c is not None else [None] * len(self.core_layers)
+            out_core = self._run_group(
+                h,
+                self.core_layers,
+                pass_caches,
+                ckpt=bool(self.training and cfg.grad_checkpoint and cache is None),
+                base_layer_idx=cfg.core_start,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            self._set_coda_lora_active(not ablate)
+            logits, hidden_out = self._head(
+                out_core,
+                coda_c,
+                bool(self.training and cfg.grad_checkpoint and cache is None),
+                logit_slice=logit_slice,
+                return_hidden=return_hidden,
+                capture_set=cap_set,
+                captured=captured,
+            )
+            return self._pack_outputs(
+                logits,
+                core_outs=[out_core] if return_core else None,
+                hidden_out=hidden_out if return_hidden else None,
+                captured=captured if capture_layers is not None else None,
+            )
+
         T = cfg.num_passes if num_passes is None else num_passes
         if T > cfg.max_passes:
             raise ValueError(f"T={T} > max_passes={cfg.max_passes}")
@@ -1397,6 +1601,7 @@ class LoopedQwen38(nn.Module):
         decode_passes=None,
         cut_frozen=True,
         ablate_adapters=None,
+        control_t1=None,
     ):
         return self.forward(
             tokens,
@@ -1412,7 +1617,44 @@ class LoopedQwen38(nn.Module):
             decode_passes=decode_passes,
             cut_frozen=cut_frozen,
             ablate_adapters=ablate_adapters,
+            control_t1=control_t1,
         )
+
+    def gate_diagnostics(self) -> Dict[str, float]:
+        """Compute live inter-pass gate openness & LoRA RMS diagnostics."""
+        st = self.trainable_state()
+        out: Dict[str, float] = {}
+        if "workspace_entry.g_state_base" in st:
+            gs = st["workspace_entry.g_state_base"].astype(mx.float32)
+            gm = st["workspace_entry.g_mix_base"].astype(mx.float32)
+            if "workspace_entry.g_state_pass" in st:
+                gs = gs + st["workspace_entry.g_state_pass"][0].astype(mx.float32) + st["workspace_entry.g_state_rem"][0].astype(mx.float32)
+                gm = gm + st["workspace_entry.g_mix_pass"][0].astype(mx.float32) + st["workspace_entry.g_mix_rem"][0].astype(mx.float32)
+            tgs = mx.abs(mx.tanh(gs))
+            tgm = mx.abs(mx.tanh(gm)) if self.cfg.delta_rms_match else mx.abs(gm)
+            mx.eval(tgs, tgm)
+            out["mean_abs_tanh_gs"] = round(float(mx.mean(tgs).item()), 5)
+            out["max_abs_tanh_gs"] = round(float(mx.max(tgs).item()), 5)
+            out["mean_abs_gm"] = round(float(mx.mean(tgm).item()), 5)
+        gammas = []
+        for i in range(len(self.core_steps)):
+            gk = f"core_steps.{i}.mixer.gamma"
+            if gk in st:
+                g = st[gk].astype(mx.float32)
+                pk = f"core_steps.{i}.mixer.gamma_pass"
+                if pk in st:
+                    g = g + st[pk][0].astype(mx.float32) + st[f"core_steps.{i}.mixer.gamma_rem"][0].astype(mx.float32)
+                gammas.append(mx.mean(mx.abs(mx.tanh(g) if self.cfg.delta_rms_match else g)))
+        if gammas:
+            g_mean = sum(gammas) / len(gammas)
+            mx.eval(g_mean)
+            out["mean_abs_gamma"] = round(float(g_mean.item()), 5)
+        lora_bs = [mx.sqrt(mx.mean(v.astype(mx.float32) ** 2)) for k, v in st.items() if k.endswith(".lora_b")]
+        if lora_bs:
+            lb = sum(lora_bs) / len(lora_bs)
+            mx.eval(lb)
+            out["mean_lora_b_rms"] = round(float(lb.item()), 6)
+        return out
 
     # -------------------------------------------------------------- adapters
     def trainable_state(self) -> dict:

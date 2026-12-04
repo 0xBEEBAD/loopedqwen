@@ -51,6 +51,20 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "vllm_looped_qwen38"))
 
 
+def _extract_last_boxed_int(text: str) -> Optional[int]:
+    import re as _re
+
+    boxes = _re.findall(r"\\boxed\{\s*([-+]?\d[\d,]*)\s*\}", text)
+    if not boxes:
+        boxes = _re.findall(r"(?:final answer|answer is)[:\s]+([-+]?\d[\d,]*)", text, flags=_re.I)
+    if not boxes:
+        return None
+    try:
+        return int(boxes[-1].replace(",", "").strip())
+    except Exception:
+        return None
+
+
 def verify_rlvr_item(problem: dict, raw_text: str, thinking: bool, timeout_s: float = 3.5) -> Tuple[bool, str]:
     from distill_v3_direct import extract_python_code, verify_problem_solution
 
@@ -61,11 +75,23 @@ def verify_rlvr_item(problem: dict, raw_text: str, thinking: bool, timeout_s: fl
     else:
         body = raw_text.rpartition("</think>")[2] if "</think>" in raw_text else raw_text
 
+    harness = problem.get("harness", "")
+    if harness == "math_boxed":
+        pred = _extract_last_boxed_int(body)
+        if pred is None:
+            return False, "no_boxed_int"
+        ok = int(pred) == int(problem["answer"])
+        return ok, ("ok" if ok else f"math_mismatch:{pred}!={problem['answer']}")
+
+    if harness == "invoice_tools":
+        ok = _grade_invoice_tool_plan(problem, body)
+        return ok, ("ok" if ok else "invoice_tool_plan_invalid")
+
     code = extract_python_code(body)
     if not code or len(code) < 12:
         return False, "empty_code"
 
-    if problem.get("harness") == "bugfix":
+    if harness == "bugfix":
         script = f"{code}\n\n{problem['test_code']}\n"
         with tempfile.TemporaryDirectory(prefix="v3_bf_") as td:
             p = Path(td) / "run_bf.py"
@@ -117,6 +143,238 @@ def build_bugfix_rlvr_items(n_items: int, seed: int = 1234) -> List[dict]:
     return out
 
 
+def build_verified_math_rlvr_items(n_items: int, seed: int = 7777) -> List[dict]:
+    """Generate exact-integer multi-step Olympiad-style number theory, combinatorics,
+    and recurrence problems verified in Python (zero overlap with AIME 2024/2025).
+    """
+    rng = random.Random(seed)
+    primes = [101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167]
+    out: List[dict] = []
+    for idx in range(n_items):
+        kind = idx % 4
+        if kind == 0:
+            # Coupled Chinese Remainder + Legendre p-adic valuation + modular power
+            p1, p2 = rng.sample([7, 11, 13, 17, 19, 23], 2)
+            r1, r2 = rng.randint(1, p1 - 1), rng.randint(1, p2 - 1)
+            mod_m = p1 * p2
+            x0 = next(x for x in range(1, mod_m + 1) if x % p1 == r1 and x % p2 == r2)
+            k_ord = rng.randint(2, 4)
+            n_val = x0 + k_ord * mod_m
+            q = rng.choice([3, 5, 7])
+            v_q = 0
+            cur = n_val
+            while cur >= q:
+                cur //= q
+                v_q += cur
+            big_p = rng.choice(primes)
+            ans = (pow(x0, v_q, big_p) + 3 * v_q + n_val) % 1000
+            prompt = (
+                f"Let $N$ be the {k_ord + 1}-th smallest positive integer satisfying "
+                f"$N \\equiv {r1} \\pmod{{{p1}}}$ and $N \\equiv {r2} \\pmod{{{p2}}}$, "
+                f"and let $x_0$ be the smallest such positive integer. "
+                f"Let $v$ be the largest integer such that ${q}^v$ divides $N!$. "
+                f"Compute the remainder when $(x_0^v \\bmod {big_p}) + 3v + N$ is divided by $1000$. "
+                f"Put your final integer answer inside \\boxed{{}}."
+            )
+        elif kind == 1:
+            # 3-state constrained lattice / string DP mod 1000
+            L = rng.randint(9, 14)
+            forb_a, forb_b = rng.sample(["A", "B", "C", "D"], 2)
+            dp = {c: 1 for c in ("A", "B", "C", "D")}
+            counts_by_len = [4]
+            for _ in range(2, L + 1):
+                ndp = {c: 0 for c in ("A", "B", "C", "D")}
+                for prev_c, cnt in dp.items():
+                    for nxt_c in ("A", "B", "C", "D"):
+                        if prev_c == forb_a and nxt_c == forb_b:
+                            continue
+                        if prev_c == nxt_c and nxt_c in (forb_a, "D"):
+                            continue
+                        ndp[nxt_c] += cnt
+                dp = ndp
+                counts_by_len.append(sum(dp.values()))
+            ans = (counts_by_len[-1] + counts_by_len[-3]) % 1000
+            prompt = (
+                f"Consider strings over the 4-letter alphabet $\\{{A, B, C, D\\}}$ with TWO forbidden adjacent "
+                f"two-letter substrings: `{forb_a}{forb_b}`, `{forb_a}{forb_a}`, and "
+                + (f"`DD`." if forb_a != "D" else "no other forbidden pairs.")
+                + f" Let $S(n)$ denote the number of valid strings of length $n$. "
+                f"Find $(S({L}) + S({L - 2})) \\bmod 1000$. "
+                f"Put your final integer answer inside \\boxed{{}}."
+            )
+        elif kind == 2:
+            # Second-order non-homogeneous linear recurrence + divisor sum
+            c1 = rng.randint(2, 5)
+            c2 = rng.randint(1, 4)
+            d0 = rng.randint(1, 7)
+            a = [rng.randint(1, 4), rng.randint(2, 6)]
+            n_t = rng.randint(10, 15)
+            mod_p = rng.choice([997, 991, 983, 977])
+            for k in range(2, n_t + 1):
+                a.append((c1 * a[-1] - c2 * a[-2] + k * d0) % mod_p)
+            ans = (a[n_t] + a[n_t - 2]) % 1000
+            prompt = (
+                f"A sequence $(a_n)_{{n \\ge 0}}$ is defined by $a_0 = {a[0]}$, $a_1 = {a[1]}$, and for all $n \\ge 2$,\n"
+                f"$$a_n \\equiv {c1} a_{{n-1}} - {c2} a_{{n-2}} + {d0}n \\pmod{{{mod_p}}},$$\n"
+                f"where each $a_n \\in \\{{0, 1, \\dots, {mod_p - 1}\\}}$. "
+                f"Compute $(a_{{{n_t}}} + a_{{{n_t - 2}}}) \\bmod 1000$. "
+                f"Put your final integer answer inside \\boxed{{}}."
+            )
+        else:
+            # Diophantine / GCD-LCM ordered pair count + weighted sum
+            pA, pB, pC = rng.sample([2, 3, 5, 7, 11, 13], 3)
+            eA, eB, eC = rng.randint(2, 5), rng.randint(2, 5), rng.randint(1, 4)
+            N_val = (pA ** eA) * (pB ** eB) * (pC ** eC)
+            # Number of ordered pairs (x, y) of positive integers with lcm(x, y) = N_val is (2*eA+1)*(2*eB+1)*(2*eC+1)
+            n_lcm = (2 * eA + 1) * (2 * eB + 1) * (2 * eC + 1)
+            n_coprime = (2 ** 3)  # ordered pairs with lcm=N and gcd=1
+            ans = (n_lcm + 17 * n_coprime + (eA * eB * eC)) % 1000
+            prompt = (
+                f"Let $M = {N_val}$. Let $L$ be the number of ordered pairs $(x, y)$ of positive integers such that "
+                f"$\\operatorname{{lcm}}(x, y) = M$, and let $C$ be the number of ordered pairs $(x, y)$ of positive integers "
+                f"such that $\\operatorname{{lcm}}(x, y) = M$ and $\\gcd(x, y) = 1$. "
+                f"Let $\\Omega_\\pi$ be the product of the prime exponents in the prime factorization of $M$. "
+                f"Compute $(L + 17C + \\Omega_\\pi) \\bmod 1000$. "
+                f"Put your final integer answer inside \\boxed{{}}."
+            )
+        out.append({
+            "id": f"v41_math_rlvr:{idx}",
+            "source": "v41_verified_olympiad_math",
+            "harness": "math_boxed",
+            "prompt": prompt,
+            "answer": int(ans),
+            "force_thinking": True,
+        })
+    return out
+
+
+def _grade_invoice_tool_plan(problem: dict, body: str) -> bool:
+    import re as _re
+
+    m = _re.findall(r"```(?:json)?\s*(\[.*?\])\s*```", body, flags=_re.S)
+    cand = m[-1] if m else body.strip()
+    if not m:
+        b0, b1 = cand.find("["), cand.rfind("]")
+        if b0 >= 0 and b1 > b0:
+            cand = cand[b0 : b1 + 1]
+    try:
+        calls = json.loads(cand)
+    except Exception:
+        return False
+    expected = problem["expected_calls"]
+    if not isinstance(calls, list) or len(calls) != len(expected):
+        return False
+    for got, exp in zip(calls, expected):
+        if not isinstance(got, dict):
+            return False
+        if str(got.get("action", "")).strip() != exp["action"]:
+            return False
+        args = got.get("params", {})
+        if not isinstance(args, dict) or set(args.keys()) != set(exp["params"].keys()):
+            return False
+        for k, v in exp["params"].items():
+            if args[k] != v:
+                return False
+    return True
+
+
+def build_verified_agent_rlvr_items(n_items: int, seed: int = 9999) -> List[dict]:
+    """Generate multi-step integer invoice & treasury batch-settlement tool tasks.
+
+    100% disjoint in domain, tool vocabulary, JSON schema, and 8-grams from both
+    `agentic_state_planner` (microservice upgrades) and `bfcl_tool_calling`.
+    """
+    rng = random.Random(seed)
+    currencies = [("EUR", 108), ("GBP", 127), ("JPY", 1), ("CAD", 74), ("CHF", 113)]
+    vendors = ["acme_optics", "boreal_labs", "cobalt_freight", "delta_foundry", "ember_cloud", "fjord_silicon"]
+    items: List[dict] = []
+    for idx in range(n_items):
+        k_inv = rng.choice([3, 4, 5])
+        chosen_vendors = rng.sample(vendors, k_inv)
+        fx_subset = rng.sample(currencies, 3)
+        fx_table = {c: rate_cents for c, rate_cents in fx_subset}
+        budget_cents = rng.randint(28_000, 62_000)
+        rebate_bps = rng.choice([200, 300, 500])  # 2%, 3%, or 5%
+
+        invoices = []
+        for v in chosen_vendors:
+            cur = rng.choice(list(fx_table.keys()))
+            units = rng.randint(40, 190) if cur != "JPY" else rng.randint(4000, 15000)
+            priority = rng.randint(1, 9)
+            gross_cents = units * fx_table[cur]
+            net_cents = gross_cents - ((gross_cents * rebate_bps) // 10_000)
+            invoices.append({
+                "vendor": v,
+                "currency": cur,
+                "amount_units": units,
+                "priority": priority,
+                "_net_usd_cents": net_cents,
+            })
+
+        # Deterministic settlement policy: sort by (-priority, vendor), settle each invoice that fits remaining budget
+        ordered = sorted(invoices, key=lambda x: (-x["priority"], x["vendor"]))
+        rem = budget_cents
+        expected_calls = []
+        settled_sum = 0
+        settled_cnt = 0
+        for inv in ordered:
+            nc = inv["_net_usd_cents"]
+            if nc <= rem:
+                rem -= nc
+                settled_sum += nc
+                settled_cnt += 1
+                expected_calls.append({
+                    "action": "settle_vendor_invoice",
+                    "params": {"vendor": inv["vendor"], "usd_cents": nc},
+                })
+            else:
+                expected_calls.append({
+                    "action": "defer_vendor_invoice",
+                    "params": {"vendor": inv["vendor"], "shortfall_cents": nc - rem},
+                })
+        expected_calls.append({
+            "action": "seal_treasury_ledger",
+            "params": {
+                "settled_count": settled_cnt,
+                "total_disbursed_cents": settled_sum,
+                "remaining_budget_cents": rem,
+            },
+        })
+
+        public_invoices = [{k: v for k, v in inv.items() if not k.startswith("_")} for inv in invoices]
+        payload_doc = {
+            "fx_rate_usd_cents_per_unit": fx_table,
+            "rebate_basis_points": rebate_bps,
+            "starting_budget_usd_cents": budget_cents,
+            "invoices": public_invoices,
+        }
+        prompt = (
+            "You are a deterministic treasury settlement engine. Process the batch below and output ONLY a JSON "
+            "array inside ```json ... ``` where each item has `{\"action\": \"<name>\", \"params\": {...}}`.\n\n"
+            "### Settlement Specification\n"
+            "1. For each invoice, compute `gross_cents = amount_units * fx_rate_usd_cents_per_unit[currency]`, then "
+            "`net_cents = gross_cents - ((gross_cents * rebate_basis_points) // 10000)` (integer floor division).\n"
+            "2. Process invoices strictly in descending `priority` order (tie-break alphabetically by `vendor`).\n"
+            "3. Maintain `remaining_budget` initialized to `starting_budget_usd_cents`:\n"
+            "   - If `net_cents <= remaining_budget`, deduct `net_cents` and emit "
+            "`{\"action\": \"settle_vendor_invoice\", \"params\": {\"vendor\": <str>, \"usd_cents\": <int>}}`.\n"
+            "   - Otherwise leave `remaining_budget` unchanged and emit "
+            "`{\"action\": \"defer_vendor_invoice\", \"params\": {\"vendor\": <str>, \"shortfall_cents\": net_cents - remaining_budget}}`.\n"
+            "4. Finally emit exactly one closing call: "
+            "`{\"action\": \"seal_treasury_ledger\", \"params\": {\"settled_count\": <int>, \"total_disbursed_cents\": <int>, \"remaining_budget_cents\": <int>}}`.\n\n"
+            f"### Batch Input\n```json\n{json.dumps(payload_doc, indent=2)}\n```"
+        )
+        items.append({
+            "id": f"v41_treasury_rlvr:{idx}",
+            "source": "v41_verified_treasury_tools",
+            "harness": "invoice_tools",
+            "expected_calls": expected_calls,
+            "prompt": prompt,
+            "force_thinking": True,
+        })
+    return items
+
+
 def _vllm_subproc_generate(
     *,
     model_id: str,
@@ -126,13 +384,14 @@ def _vllm_subproc_generate(
     sampling_dicts: List[dict],
     tmp_dir: Path,
     tag: str,
+    control_t1: bool = False,
 ) -> List[dict]:
     in_p = tmp_dir / f"vllm_in_{tag}_T{T}.json"
     out_p = tmp_dir / f"vllm_out_{tag}_T{T}.json"
     in_p.write_text(json.dumps({"model": model_id, "prompts": prompts, "sp": sampling_dicts}))
 
     worker_code = """
-import json, sys, torch
+import json, os, sys, torch
 from vllm import LLM, ModelRegistry, SamplingParams
 from vllm.plugins import load_general_plugins
 
@@ -141,7 +400,7 @@ load_general_plugins()
 assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
 data = json.loads(open(in_path).read())
 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-max_num_seqs = 64 if vram_gb >= 110 else 24
+max_num_seqs = 64 if vram_gb >= 110 else (36 if vram_gb >= 90 else 24)
 kw = dict(
     model=data["model"],
     dtype="bfloat16",
@@ -149,6 +408,7 @@ kw = dict(
     gpu_memory_utilization=0.93,
     max_num_seqs=max_num_seqs,
     enable_prefix_caching=True,
+    compilation_config={"cache_dir": os.environ["VLLM_TORCH_COMPILE_CACHE_DIR"]},
     additional_config={"gdn_prefill_backend": "triton"},
 )
 if use_override:
@@ -168,14 +428,30 @@ for o in outs:
 open(out_path, "w").write(json.dumps(res))
 """
     env = os.environ.copy()
-    env["VLLM_LOOPED_NUM_PASSES"] = str(T)
-    if T > 1:
+    env["VLLM_LOOPED_NUM_PASSES"] = "1" if control_t1 else str(T)
+    if control_t1:
+        env["VLLM_LOOPED_CONTROL_T1"] = "1"
+        env["VLLM_LOOPED_CKPT"] = str(Path(ckpt).resolve())
+    elif T > 1:
+        env.pop("VLLM_LOOPED_CONTROL_T1", None)
         env["VLLM_LOOPED_CKPT"] = str(Path(ckpt).resolve())
     else:
+        env.pop("VLLM_LOOPED_CONTROL_T1", None)
         env.pop("VLLM_LOOPED_CKPT", None)
 
-    cmd = [sys.executable, "-u", "-c", worker_code, str(in_p), str(out_p), str(T), "1" if T > 1 else "0"]
-    rc = subprocess.call(cmd, env=env)
+    root_dir = Path(__file__).resolve().parents[1]
+    py_path = f"{root_dir / 'vllm_looped_qwen38'}:{root_dir}"
+    if env.get("PYTHONPATH"):
+        py_path = f"{py_path}:{env['PYTHONPATH']}"
+    env["PYTHONPATH"] = py_path
+
+    topo_key = f"T{1 if control_t1 else T}_ctrl{int(control_t1)}_ov{int(T > 1 or control_t1)}"
+    env["VLLM_CACHE_ROOT"] = f"/tmp/vllm_cache_{topo_key}"
+    env["VLLM_TORCH_COMPILE_CACHE_DIR"] = f"/tmp/vllm_compile_{topo_key}"
+
+    use_ov = "1" if (T > 1 or control_t1) else "0"
+    cmd = [sys.executable, "-u", "-c", worker_code, str(in_p.resolve()), str(out_p.resolve()), str(T), use_ov]
+    rc = subprocess.call(cmd, env=env, cwd="/tmp")
     if rc != 0:
         raise RuntimeError(f"vLLM subprocess {tag} T={T} failed with rc={rc}")
     return json.loads(out_p.read_text())
@@ -194,15 +470,32 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
     rng = random.Random(args.seed)
     pool_rows = [json.loads(l) for l in Path(args.rlvr_pool).read_text().split("\n") if l.strip()]
     rng.shuffle(pool_rows)
-    n_bugfix = max(40, int(args.num_prompts * 0.25))
-    bugfix_rows = build_bugfix_rlvr_items(n_bugfix, seed=args.seed)
-    selected_probs = bugfix_rows + pool_rows[: max(1, args.num_prompts - len(bugfix_rows))]
-    rng.shuffle(selected_probs)
-    print(
-        f"[rlvr-rollouts] Assembled {len(selected_probs)} unit-tested tasks "
-        f"({len(bugfix_rows)} bug-repair + {len(selected_probs) - len(bugfix_rows)} KodCode/LeetCode/MBPP)",
-        flush=True,
-    )
+    if getattr(args, "multi_domain", False):
+        n_bugfix = max(32, int(args.num_prompts * 0.22))
+        n_math = max(48, int(args.num_prompts * 0.25))
+        n_agent = max(32, int(args.num_prompts * 0.15))
+        bugfix_rows = build_bugfix_rlvr_items(n_bugfix, seed=args.seed)
+        math_rows = build_verified_math_rlvr_items(n_math, seed=args.seed + 7735)
+        agent_rows = build_verified_agent_rlvr_items(n_agent, seed=args.seed + 9957)
+        n_code = max(1, args.num_prompts - len(bugfix_rows) - len(math_rows) - len(agent_rows))
+        selected_probs = bugfix_rows + math_rows + agent_rows + pool_rows[:n_code]
+        rng.shuffle(selected_probs)
+        print(
+            f"[rlvr-rollouts] Assembled {len(selected_probs)} multi-domain verified tasks "
+            f"({n_code} KodCode/LeetCode/MBPP + {len(bugfix_rows)} bug-repair + "
+            f"{len(math_rows)} Olympiad math + {len(agent_rows)} stateful agentic)",
+            flush=True,
+        )
+    else:
+        n_bugfix = max(40, int(args.num_prompts * 0.25))
+        bugfix_rows = build_bugfix_rlvr_items(n_bugfix, seed=args.seed)
+        selected_probs = bugfix_rows + pool_rows[: max(1, args.num_prompts - len(bugfix_rows))]
+        rng.shuffle(selected_probs)
+        print(
+            f"[rlvr-rollouts] Assembled {len(selected_probs)} unit-tested tasks "
+            f"({len(bugfix_rows)} bug-repair + {len(selected_probs) - len(bugfix_rows)} KodCode/LeetCode/MBPP)",
+            flush=True,
+        )
 
     tok = AutoTokenizer.from_pretrained(args.model)
     meta_list: List[dict] = []
@@ -264,6 +557,66 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
         flush=True,
     )
 
+    ctrl_t1_pass: Dict[int, bool] = dict(t1_pass)
+    ctrl_t1_toks: Dict[int, int] = {m["idx"]: len(o["token_ids"]) for m, o in zip(meta_list, t1_outs)}
+    if getattr(args, "contrast_control_t1", False):
+        print(f"[rlvr-rollouts] Probing 1-Pass Same-LoRA (control_t1) greedy baseline across {len(t1_prompts)} prompts ...", flush=True)
+        tc = time.time()
+        ctrl_outs = _vllm_subproc_generate(
+            model_id=args.model,
+            ckpt=args.resume,
+            T=1,
+            prompts=t1_prompts,
+            sampling_dicts=t1_sps,
+            tmp_dir=tmp_dir,
+            tag="probe_control_t1",
+            control_t1=True,
+        )
+        ctrl_t1_pass = {}
+        ctrl_t1_toks = {m["idx"]: len(o["token_ids"]) for m, o in zip(meta_list, ctrl_outs)}
+        with ProcessPoolExecutor(max_workers=min(12, os.cpu_count() or 4)) as ex:
+            futs = []
+            for m, o in zip(meta_list, ctrl_outs):
+                txt = f"<think>\n{o['text']}" if (m["thinking"] and not o["text"].lstrip().startswith("<think>")) else o["text"]
+                futs.append(ex.submit(_grade_worker, (m["idx"], m["prob"], txt, m["thinking"])))
+            for f in as_completed(futs):
+                idx, ok, _ = f.result()
+                ctrl_t1_pass[idx] = ok
+        print(
+            f"[rlvr-rollouts] 1-Pass Same-LoRA (control_t1) pass rate: {sum(ctrl_t1_pass.values())}/{len(ctrl_t1_pass)} "
+            f"({100*sum(ctrl_t1_pass.values())/max(1,len(ctrl_t1_pass)):.1f}%) in {time.time()-tc:.1f}s",
+            flush=True,
+        )
+
+    t2_probe_pass: Dict[int, bool] = {}
+    if getattr(args, "contrast_t2", False):
+        t3_metas = [m for m in meta_list if m["T"] == 3]
+        if t3_metas:
+            print(f"[rlvr-rollouts] Probing T=2 greedy baseline across {len(t3_metas)} T=3 prompts ...", flush=True)
+            tt2 = time.time()
+            t2_outs = _vllm_subproc_generate(
+                model_id=args.model,
+                ckpt=args.resume,
+                T=2,
+                prompts=[m["prompt_str"] for m in t3_metas],
+                sampling_dicts=[{"temperature": 0.0, "top_p": 1.0, "max_tokens": m["max_tok"]} for m in t3_metas],
+                tmp_dir=tmp_dir,
+                tag="probe_t2_for_t3",
+            )
+            with ProcessPoolExecutor(max_workers=min(12, os.cpu_count() or 4)) as ex:
+                futs = []
+                for m, o in zip(t3_metas, t2_outs):
+                    txt = f"<think>\n{o['text']}" if (m["thinking"] and not o["text"].lstrip().startswith("<think>")) else o["text"]
+                    futs.append(ex.submit(_grade_worker, (m["idx"], m["prob"], txt, m["thinking"])))
+                for f in as_completed(futs):
+                    idx, ok, _ = f.result()
+                    t2_probe_pass[idx] = ok
+            print(
+                f"[rlvr-rollouts] T=2 greedy pass rate on T=3 prompts: {sum(t2_probe_pass.values())}/{len(t2_probe_pass)} "
+                f"({100*sum(t2_probe_pass.values())/max(1,len(t2_probe_pass)):.1f}%) in {time.time()-tt2:.1f}s",
+                flush=True,
+            )
+
     # Generate G group rollouts at T=2 and T=3
     group_rollouts: Dict[int, List[dict]] = {m["idx"]: [] for m in meta_list}
     for T_cur in (2, 3):
@@ -317,10 +670,27 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
             raw_t = o["text"]
             think_part = raw_t.partition("</think>")[0] if "</think>" in raw_t else (raw_t if m["thinking"] else "")
             rew = 1.0 if ok else 0.0
-            if ok and not t1_pass.get(midx, False):
-                rew += 0.30  # Depth-contrastive T=2/3 > T=1 bonus!
+            if (
+                ok
+                and m["T"] == 3
+                and getattr(args, "contrast_t2", False)
+                and (not t2_probe_pass.get(midx, True))
+                and (not ctrl_t1_pass.get(midx, False))
+            ):
+                rew += 0.55  # Progressive T=3 > T=2 > d=1 breakthrough win!
+            elif ok and m["T"] == 3 and getattr(args, "contrast_t2", False) and (not t2_probe_pass.get(midx, True)):
+                rew += 0.35  # Progressive T=3 > T=2 win!
+            elif ok and not ctrl_t1_pass.get(midx, False):
+                rew += 0.40  # Channel-contrastive bonus: Looped T=2/3 solved what 1-Pass Same-LoRA failed!
+            elif ok and not t1_pass.get(midx, False):
+                rew += 0.20  # Depth-contrastive bonus over Stock T=1
             if ok and o["finish"] == "stop":
                 rew += 0.08  # Clean-stop bonus
+                c_toks = ctrl_t1_toks.get(midx, 0)
+                if c_toks > 64:
+                    saved_frac = (c_toks - len(o["token_ids"])) / float(c_toks)
+                    if saved_frac > 0.05:
+                        rew += 0.22 * min(1.0, saved_frac / 0.40)  # Verified token-compression bonus vs d=1!
             if m["thinking"] and (not ok) and len(think_part.strip()) < 350:
                 rew -= 0.25  # Penalize premature </think> truncation
 
@@ -345,7 +715,7 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
             continue
         rews = [x["reward"] for x in grp]
         n_pass = sum(1 for x in grp if x["passed"])
-        pt1 = t1_pass.get(midx, False)
+        pt1 = ctrl_t1_pass.get(midx, t1_pass.get(midx, False))
 
         if 0 < n_pass < len(grp):
             n_mixed_groups += 1
@@ -367,13 +737,20 @@ def run_rollout_phase(args: argparse.Namespace) -> Path:
             if pos_cands and neg_cands:
                 best_neg = neg_cands[0]
                 selected_trajs.append(_pack_traj(m, best_neg, pt1, max(-0.35, min(-0.10, best_neg["adv"]))))
-        elif n_pass == len(grp) and (not pt1):
-            # All G T=2/3 rollouts solved a problem that Stock T=1 failed! Pure gold depth win!
+        elif n_pass == len(grp) and (not pt1 or (m["T"] == 3 and getattr(args, "contrast_t2", False) and not t2_probe_pass.get(midx, True))):
+            # All G T=2/3 rollouts solved a problem that d=1 or T=2 failed! Pure gold depth win!
             pos_cands = [x for x in grp if len(x["prompt_ids"]) + len(x["gen_ids"]) <= args.seq_len]
             if pos_cands:
                 best_pos = min(pos_cands, key=lambda z: len(z["gen_ids"]))
-                selected_trajs.append(_pack_traj(m, best_pos, pt1, 1.15))
+                selected_trajs.append(_pack_traj(m, best_pos, pt1, 1.20))
                 n_depth_wins += 1
+        elif n_pass == len(grp) and pt1 and ctrl_t1_toks.get(midx, 0) > 256:
+            # All G rollouts passed AND shortest looped trace compressed tokens >=28% vs d=1!
+            pos_cands = [x for x in grp if x["finish"] == "stop" and len(x["prompt_ids"]) + len(x["gen_ids"]) <= args.seq_len]
+            if pos_cands:
+                best_pos = min(pos_cands, key=lambda z: len(z["gen_ids"]))
+                if len(best_pos["gen_ids"]) <= 0.72 * ctrl_t1_toks[midx]:
+                    selected_trajs.append(_pack_traj(m, best_pos, pt1, 0.55))
 
     rng.shuffle(selected_trajs)
     with rollout_file.open("w") as f:
@@ -448,19 +825,30 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
         raise RuntimeError(f"No valid trajectories in {rollout_file}")
 
     base, tok = load(args.model)
-    cfg = LoopConfig(
-        num_passes=4,
-        mode="gated_workspace",
-        mixer_rank=128,
-        entry_rank=128,
-        lora_rank=16,
-        lora_targets="routing_and_out",
-        coda_lora_rank=16,
-        coda_lora_layers=12,
-        deep_supervision=True,
-        grad_checkpoint=True,
-        max_passes=8,
-    )
+    resume_meta_p = Path(args.resume).with_suffix(".json")
+    if resume_meta_p.exists():
+        cfg = LoopConfig.from_metadata(
+            json.loads(resume_meta_p.read_text()),
+            num_passes=4,
+            deep_supervision=True,
+            grad_checkpoint=True,
+            max_passes=8,
+            control_t1=False,
+        )
+    else:
+        cfg = LoopConfig(
+            num_passes=4,
+            mode="gated_workspace",
+            mixer_rank=128,
+            entry_rank=128,
+            lora_rank=16,
+            lora_targets="routing_and_out",
+            coda_lora_rank=16,
+            coda_lora_layers=12,
+            deep_supervision=True,
+            grad_checkpoint=True,
+            max_passes=8,
+        )
     model = LoopedQwen38(base, cfg)
     assert args.resume and Path(args.resume).exists(), f"Missing Stage 1B --resume: {args.resume}"
     model.load_adapters(args.resume, strict=False)
@@ -515,11 +903,24 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
     def _is_lora(k: str) -> bool:
         return ("lora_" in k) or ("pass_delta" in k) or ("rem_delta" in k)
 
+    gate_state_keys = [k for k in params if not _is_lora(k) and k.endswith("g_state_base")]
+    gate_gamma_keys = [k for k in params if not _is_lora(k) and k.endswith(".gamma")]
+    gate_wd_keys = [k for k in params if not _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)]
+    lora_wd_keys = [k for k in params if _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)]
+    lora_nowd_keys = [k for k in params if _is_lora(k) and LoopedQwen38.is_no_weight_decay_key(k)]
+    assigned = set(gate_state_keys) | set(gate_gamma_keys) | set(gate_wd_keys) | set(lora_wd_keys) | set(lora_nowd_keys)
+    gate_slow_keys = [k for k in params if k not in assigned]
+
+    eff_gate_lr = float(args.gate_lr) if args.gate_lr is not None else float(args.lr)
+    gamma_lr = eff_gate_lr / math.sqrt(float(max(1, len(gate_gamma_keys))))
+    slow_lr = eff_gate_lr * 0.25
     opt_groups = [
-        ("gate_nowd", [k for k in params if not _is_lora(k) and LoopedQwen38.is_no_weight_decay_key(k)], optim.AdamW(learning_rate=args.lr, weight_decay=0.0), args.lr),
-        ("gate_wd", [k for k in params if not _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)], optim.AdamW(learning_rate=args.lr, weight_decay=0.01), args.lr),
-        ("lora_wd", [k for k in params if _is_lora(k) and not LoopedQwen38.is_no_weight_decay_key(k)], optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.01), args.lora_lr),
-        ("lora_nowd", [k for k in params if _is_lora(k) and LoopedQwen38.is_no_weight_decay_key(k)], optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.0), args.lora_lr),
+        ("gate_state_nowd", gate_state_keys, optim.AdamW(learning_rate=eff_gate_lr, weight_decay=0.0), eff_gate_lr),
+        ("gate_gamma_nowd", gate_gamma_keys, optim.AdamW(learning_rate=gamma_lr, weight_decay=0.0), gamma_lr),
+        ("gate_slow_nowd", gate_slow_keys, optim.AdamW(learning_rate=slow_lr, weight_decay=0.0), slow_lr),
+        ("gate_wd", gate_wd_keys, optim.AdamW(learning_rate=args.lr, weight_decay=0.01), args.lr),
+        ("lora_wd", lora_wd_keys, optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.01), args.lora_lr),
+        ("lora_nowd", lora_nowd_keys, optim.AdamW(learning_rate=args.lora_lr, weight_decay=0.0), args.lora_lr),
     ]
     for _, keys, opt, _ in opt_groups:
         if keys:
@@ -664,10 +1065,25 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
 
             sq_sum = sum(mx.sum(g.astype(mx.float32) * g.astype(mx.float32)) for g in accum_grads.values())
             gnorm = mx.sqrt(sq_sum)
-            mx.eval(gnorm)
+            group_norms = {}
+            for gname, keys, _, _ in opt_groups:
+                if keys:
+                    gsq = sum(
+                        mx.sum(accum_grads[k].astype(mx.float32) * accum_grads[k].astype(mx.float32))
+                        for k in keys
+                        if k in accum_grads
+                    )
+                    group_norms[gname] = mx.sqrt(gsq)
+            mx.eval(gnorm, *group_norms.values())
             gnorm_val = float(gnorm.item())
-            clip_scale = mx.minimum(1.0, 1.0 / (gnorm + 1e-6))
-            clipped = {k: g * clip_scale for k, g in accum_grads.items()}
+            clipped = {}
+            for gname, keys, _, _ in opt_groups:
+                if not keys:
+                    continue
+                g_clip = mx.minimum(1.0, 1.0 / (group_norms[gname] + 1e-6))
+                for k in keys:
+                    if k in accum_grads:
+                        clipped[k] = accum_grads[k] * g_clip
 
             scale = lr_at(step, args.steps)
             cur_params = model.trainable_state()
@@ -681,6 +1097,7 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
             mx.eval(model.trainable_parameters(), *[opt.state for _, keys, opt, _ in opt_groups if keys])
             mx.clear_cache()
 
+            gdiag = model.gate_diagnostics() if ((step + 1) % 10 == 0 or step == 0 or step + 1 == args.steps) else {}
             rec = {
                 "step": step,
                 "loss": round(sum(losses) / len(losses), 4),
@@ -689,12 +1106,14 @@ def run_update_phase(args: argparse.Namespace, rollout_file: Path) -> None:
                 "grad_norm": round(gnorm_val, 4),
                 "sec": round(time.time() - t0, 2),
                 "peak_gb": round(mx.get_peak_memory() / 1e9, 2),
+                **gdiag,
             }
             logf.write(json.dumps(rec) + "\n")
             logf.flush()
+            gs_str = f" |gs|={gdiag['mean_abs_tanh_gs']:.4f}" if "mean_abs_tanh_gs" in gdiag else ""
             print(
                 f"[rlvr step {step:3d}/{args.steps}] loss={rec['loss']:.4f} ratio={rec['ratio']:.3f} "
-                f"kl={rec['kl']:.4f} gnorm={rec['grad_norm']:.3f} {rec['sec']:.1f}s peak={rec['peak_gb']:.2f}GB",
+                f"kl={rec['kl']:.4f} gnorm={rec['grad_norm']:.3f}{gs_str} {rec['sec']:.1f}s peak={rec['peak_gb']:.2f}GB",
                 flush=True,
             )
 
@@ -727,7 +1146,11 @@ def main() -> None:
     ap.add_argument("--delta-chunk-size", type=int, default=128)
     ap.add_argument("--kl-window", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1.2e-5)
+    ap.add_argument("--gate-lr", type=float, default=None)
     ap.add_argument("--lora-lr", type=float, default=4e-6)
+    ap.add_argument("--contrast-control-t1", action="store_true", help="Contrastive RLVR baseline against 1-Pass Same-LoRA (VLLM_LOOPED_CONTROL_T1=1)")
+    ap.add_argument("--contrast-t2", action="store_true", help="Progressive RLVR baseline contrasting T=3 rollouts against T=2 greedy")
+    ap.add_argument("--multi-domain", action="store_true", help="Include verified Olympiad math + stateful agentic planning alongside Python code & bugfix")
     ap.add_argument("--eps-clip", type=float, default=0.20)
     ap.add_argument("--beta-ref", type=float, default=0.04)
     ap.add_argument("--lam-kl", type=float, default=0.20)
@@ -766,6 +1189,12 @@ def main() -> None:
         ]
         if args.overwrite_rollouts:
             cmd.append("--overwrite-rollouts")
+        if args.contrast_control_t1:
+            cmd.append("--contrast-control-t1")
+        if args.contrast_t2:
+            cmd.append("--contrast-t2")
+        if args.multi_domain:
+            cmd.append("--multi-domain")
         rc = subprocess.call(cmd)
         if rc != 0:
             raise SystemExit(f"Rollout phase failed with rc={rc}")

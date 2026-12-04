@@ -37,3 +37,6 @@ class LoopedWorkerExtension:
         """Engine-wide global toggle gating `LoopCD-Hidden` for homogeneous thinking vs direct batches."""
         lm = self._unwrap_causal_lm()
         return lm.set_loop_cd_thinking(bool(thinking))
+
+
+LoopedAdapterHotSwapExtension = LoopedWorkerExtension

@@ -254,7 +254,10 @@ class PreFoldedWorkspaceEntry(nn.Module):
         na = norm_a(anchor)
         s_hat = rms_match(ns, anchor)
         delta = (cat([ns, na]) @ entry_a.T) @ entry_b.T
-        out = anchor + tanh(g_state_eff) * (s_hat - anchor) + g_mix_eff * delta
+        if delta_rms_match (rms_flag == 1):
+            out = anchor + tanh(g_state_eff) * (s_hat - anchor) + tanh(g_mix_eff) * rms_match(delta, anchor)
+        else:
+            out = anchor + tanh(g_state_eff) * (s_hat - anchor) + g_mix_eff * delta
     """
 
     def __init__(self, hidden: int, rank: int) -> None:
@@ -265,6 +268,7 @@ class PreFoldedWorkspaceEntry(nn.Module):
         self.register_buffer("entry_b_t", torch.zeros(rank, hidden, dtype=torch.float32))
         self.register_buffer("gs_eff", torch.zeros(hidden, dtype=torch.float32))
         self.register_buffer("gm_eff", torch.zeros(hidden, dtype=torch.float32))
+        self.register_buffer("rms_flag", torch.zeros(1, dtype=torch.float32))
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -275,6 +279,7 @@ class PreFoldedWorkspaceEntry(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         gs = tensors["workspace_entry.g_state_base"].float().clone()
         gm = tensors["workspace_entry.g_mix_base"].float().clone()
@@ -289,7 +294,8 @@ class PreFoldedWorkspaceEntry(nn.Module):
             "entry_a_t": tensors["workspace_entry.entry_a"].float().t().contiguous(),
             "entry_b_t": tensors["workspace_entry.entry_b"].float().t().contiguous(),
             "gs_eff": torch.tanh(gs),
-            "gm_eff": gm,
+            "gm_eff": torch.tanh(gm) if delta_rms_match else gm,
+            "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
         }
         return _validate_staged_shapes(self, staged)
 
@@ -306,9 +312,15 @@ class PreFoldedWorkspaceEntry(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> None:
         staged = self.stage_from_ckpt(
-            tensors, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, max_slot=max_slot
+            tensors,
+            p_idx=p_idx,
+            rem_idx=rem_idx,
+            per_pass=per_pass,
+            max_slot=max_slot,
+            delta_rms_match=delta_rms_match,
         )
         self.commit_staged(staged, dev=self.gs_eff.device)
 
@@ -321,7 +333,9 @@ class PreFoldedWorkspaceEntry(nn.Module):
         s_hat = rms_match(ns, af, eps=1e-6)
         cat = torch.cat([ns, na], dim=-1)
         delta = (cat @ self.entry_a_t) @ self.entry_b_t
-        out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta
+        delta_matched = rms_match(delta, af, eps=1e-6)
+        delta_eff = delta + self.rms_flag * (delta_matched - delta)
+        out = af + self.gs_eff * (s_hat - af) + self.gm_eff * delta_eff
         return out.to(orig_dtype)
 
 
@@ -335,6 +349,7 @@ class PreFoldedCrossPassMixer(nn.Module):
         self.register_buffer("mix_b_t", torch.zeros(rank, hidden, dtype=torch.float32))
         self.register_buffer("g_eff", torch.zeros(hidden, dtype=torch.float32))
         self.register_buffer("dk_eff", torch.zeros(hidden, dtype=torch.float32))
+        self.register_buffer("rms_flag", torch.zeros(1, dtype=torch.float32))
 
     @torch.no_grad()
     def stage_from_ckpt(
@@ -346,6 +361,7 @@ class PreFoldedCrossPassMixer(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> Dict[str, torch.Tensor]:
         pfx = f"core_steps.{step_idx}.mixer."
         g = tensors[f"{pfx}gamma"].float().clone()
@@ -359,8 +375,9 @@ class PreFoldedCrossPassMixer(nn.Module):
             "norm.weight": tensors[f"{pfx}norm.weight"].float(),
             "mix_a_t": tensors[f"{pfx}mix_a"].float().t().contiguous(),
             "mix_b_t": tensors[f"{pfx}mix_b"].float().t().contiguous(),
-            "g_eff": g,
-            "dk_eff": dk,
+            "g_eff": torch.tanh(g) if delta_rms_match else g,
+            "dk_eff": torch.tanh(dk) if delta_rms_match else dk,
+            "rms_flag": torch.tensor([1.0 if delta_rms_match else 0.0], dtype=torch.float32),
         }
         return _validate_staged_shapes(self, staged)
 
@@ -378,9 +395,16 @@ class PreFoldedCrossPassMixer(nn.Module):
         rem_idx: int,
         per_pass: bool,
         max_slot: Optional[int] = None,
+        delta_rms_match: bool = False,
     ) -> None:
         staged = self.stage_from_ckpt(
-            tensors, step_idx=step_idx, p_idx=p_idx, rem_idx=rem_idx, per_pass=per_pass, max_slot=max_slot
+            tensors,
+            step_idx=step_idx,
+            p_idx=p_idx,
+            rem_idx=rem_idx,
+            per_pass=per_pass,
+            max_slot=max_slot,
+            delta_rms_match=delta_rms_match,
         )
         self.commit_staged(staged, dev=self.g_eff.device)
 
@@ -389,7 +413,9 @@ class PreFoldedCrossPassMixer(nn.Module):
         u = self.norm(m_prev.float())
         delta = (u @ self.mix_a_t) @ self.mix_b_t
         xf = x.float()
-        out = xf + self.dk_eff * xf + self.g_eff * delta
+        delta_matched = rms_match(delta, xf, eps=1e-6)
+        delta_eff = delta + self.rms_flag * (delta_matched - delta)
+        out = xf + self.dk_eff * xf + self.g_eff * delta_eff
         return out.to(orig_dtype)
 
 
@@ -681,6 +707,8 @@ def zero_loop_modules(
             we.gs_eff.zero_()
         if hasattr(we, "gm_eff"):
             we.gm_eff.zero_()
+        if hasattr(we, "rms_flag"):
+            we.rms_flag.zero_()
     for rg in residual_gates:
         if hasattr(rg, "gate"):
             rg.gate.zero_()
@@ -690,6 +718,8 @@ def zero_loop_modules(
                 mx.g_eff.zero_()
             if hasattr(mx, "dk_eff"):
                 mx.dk_eff.zero_()
+            if hasattr(mx, "rms_flag"):
+                mx.rms_flag.zero_()
     for pass_layers in loop_pass_layers:
         for lyr in pass_layers:
             for mod in lyr.modules():

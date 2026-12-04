@@ -8,7 +8,17 @@ def register() -> None:
     never initialize CUDA early.
     """
     import importlib.util
+    import os
     from vllm import ModelRegistry
+
+    # Isolate vLLM AOT/Inductor compile cache per `(num_passes, control_t1)` topology
+    # so 64L (`control_t1`), 80L (`T=2`), and 96L (`T=3`) never collide on cached AOT graphs.
+    ctrl = os.environ.get("VLLM_LOOPED_CONTROL_T1", "0").strip().lower() in ("1", "true", "yes")
+    num_p = "1" if ctrl else os.environ.get("VLLM_LOOPED_NUM_PASSES", "auto").strip()
+    topo_tag = f"loop_T{num_p}_ctrl{int(ctrl)}"
+    base_cache = os.path.expanduser(os.environ.get("VLLM_CACHE_ROOT", "~/.cache/vllm"))
+    if topo_tag not in base_cache:
+        os.environ["VLLM_CACHE_ROOT"] = os.path.join(base_cache, topo_tag)
 
     ModelRegistry.register_model(
         "LoopedQwen3_5ForCausalLM",
