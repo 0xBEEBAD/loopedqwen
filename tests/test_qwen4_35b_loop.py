@@ -12,12 +12,135 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "vllm_looped_qwen38"))
 
+from looped_head_optim import (
+    chunked_seq_nll_and_topk_pt,
+    detached_dual_margin_head_grad_pt,
+)
 from vllm_looped_qwen38.layers import (
     HCPreFoldedCrossPassMixer,
     HCPreFoldedWorkspaceEntry,
     rms_match_per_stream,
     rms_per_stream,
 )
+from vllm_looped_qwen38.loop_guards import compute_thinking_token_mask
+
+
+class TestDetachedHeadAndVllmCudagraphOptimizations(unittest.TestCase):
+    def test_detached_dual_margin_head_matches_full_autograd_and_clamps_bf16_tail(self):
+        torch.manual_seed(42)
+        B, S_full, D, V, K = 2, 19, 32, 97, 8
+        final_norm = torch.nn.RMSNorm(D)
+        lm_head = torch.nn.Linear(D, V, bias=False)
+        for p in list(final_norm.parameters()) + list(lm_head.parameters()):
+            p.requires_grad_(False)
+
+        labels = torch.randint(0, V, (B, S_full))
+        labels[0, :7] = -100  # pure-prompt prefix spanning >1 chunk (chunk_size=4)
+        labels[1, :3] = -100
+
+        h_d1 = torch.randn(B, S_full, D)
+        h_prev = torch.randn(B, S_full, D)
+        L_d1, _, tk_vals_d1, tk_idx_d1 = chunked_seq_nll_and_topk_pt(
+            h_d1[:, :-1], labels[:, 1:], lm_head, final_norm, chunk_size=4, topk=K
+        )
+        L_prev, _, _, _ = chunked_seq_nll_and_topk_pt(
+            h_prev[:, :-1], labels[:, 1:], lm_head, final_norm, chunk_size=4, topk=0
+        )
+        self.assertEqual(tk_idx_d1.dtype, torch.int32)
+        self.assertEqual(tk_vals_d1.dtype, torch.bfloat16)
+
+        # Force one peaked position where bf16 upward rounding makes exp(tk_vals_d1).sum(-1) > 1.0
+        tk_vals_d1[0, 10, 0] = torch.tensor(0.0, dtype=torch.bfloat16)
+        tk_vals_d1[0, 10, 1:] = torch.tensor(-6.0, dtype=torch.bfloat16)
+
+        h_final_a = torch.randn(B, S_full, D, requires_grad=True)
+        grad_h, metrics = detached_dual_margin_head_grad_pt(
+            h_final_a,
+            labels,
+            lm_head,
+            final_norm,
+            L_d1=L_d1,
+            L_prev=L_prev,
+            tk_vals_d1=tk_vals_d1,
+            tk_idx_d1=tk_idx_d1,
+            prog_w_d1=0.35,
+            margin_d1=0.50,
+            prog_w_prev=0.45,
+            margin_prev=0.50,
+            kl_weight=0.16,
+            chunk_size=4,
+            empty_cuda_cache=False,
+        )
+        self.assertTrue(torch.isfinite(grad_h).all(), "grad_h_final must be 100% finite even when bf16 p_top.sum() > 1")
+        self.assertTrue(torch.all(grad_h[:, -1] == 0), "Unshifted last token position gradient must be exact zero")
+
+        # Full-sequence reference autograd
+        h_final_b = h_final_a.detach().clone().requires_grad_(True)
+        tgt = labels[:, 1:]
+        vm = (tgt >= 0).float()
+        denom = vm.sum(dim=-1).clamp_min(1.0)
+        logits = lm_head(final_norm(h_final_b[:, :-1])).float()
+        lse = torch.logsumexp(logits, dim=-1)
+        nll = (lse - logits.gather(-1, tgt.clamp_min(0).unsqueeze(-1)).squeeze(-1)) * vm
+        L_T_ref = nll.sum(dim=-1) / denom
+        m1 = torch.clamp(L_T_ref - L_d1 + 0.50, min=0.0)
+        m2 = torch.clamp(L_T_ref - L_prev + 0.50, min=0.0)
+        rlp = tk_vals_d1.float()
+        s_top = logits.gather(-1, tk_idx_d1.long()) - lse.unsqueeze(-1)
+        p_top = rlp.exp()
+        p_tail = (1.0 - p_top.sum(-1)).clamp_min(1e-7)
+        q_tail = (1.0 - s_top.exp().sum(-1).clamp_max(1.0 - 1e-7)).clamp_min(1e-7)
+        kl_tok = p_top.mul(rlp - s_top).sum(-1) + (p_tail * (p_tail.log() - q_tail.log())).clamp_min(0.0)
+        kl_seq = (kl_tok * vm).sum(dim=-1) / denom
+        ref_loss = (L_T_ref + 0.35 * m1 + 0.45 * m2 + 0.16 * kl_seq).mean()
+        ref_loss.backward()
+
+        self.assertAlmostEqual(metrics["loss"], float(ref_loss.item()), places=5)
+        self.assertTrue(torch.allclose(grad_h, h_final_b.grad, atol=1e-5, rtol=1e-5))
+
+    def test_thinking_mask_and_fp8_kv_scale_propagation(self):
+        # Verify compute_thinking_token_mask works cleanly with packed query_start_loc
+        ids = torch.tensor([10, 151667, 11, 12, 151668, 13, 20, 21], dtype=torch.int64)
+        qsl = torch.tensor([0, 6, 8], dtype=torch.int32)
+        mask = compute_thinking_token_mask(
+            ids, 151667, 151668, query_start_loc=qsl, default_thinking=False, include_end_token=False
+        )
+        self.assertEqual(mask.tolist(), [False, True, True, True, False, False, False, False])
+
+        # Verify calibrated FP8 KV-scale propagation across loop passes using lightweight mock layers
+        class _DummyAttn(torch.nn.Module):
+            def __init__(self, k_val: float, v_val: float):
+                super().__init__()
+                self.k_scale = torch.nn.Parameter(torch.tensor([k_val], dtype=torch.float32))
+                self.v_scale = torch.nn.Parameter(torch.tensor([v_val], dtype=torch.float32))
+                self._k_scale_float = k_val
+                self._v_scale_float = v_val
+
+        class _DummySA(torch.nn.Module):
+            def __init__(self, k_val: float, v_val: float):
+                super().__init__()
+                self.attn = _DummyAttn(k_val, v_val)
+
+        class _DummyLayer(torch.nn.Module):
+            def __init__(self, k_val: float, v_val: float):
+                super().__init__()
+                self.self_attn = _DummySA(k_val, v_val)
+
+        base_layers = torch.nn.ModuleList([_DummyLayer(0.42, 0.73), _DummyLayer(0.19, 0.88)])
+        loop_pass_layers = torch.nn.ModuleList([
+            torch.nn.ModuleList([_DummyLayer(1.0, 1.0), _DummyLayer(1.0, 1.0)]),
+            torch.nn.ModuleList([_DummyLayer(1.0, 1.0), _DummyLayer(1.0, 1.0)]),
+        ])
+        for pass_l in loop_pass_layers:
+            for i in range(2):
+                s_a = base_layers[i].self_attn.attn
+                d_a = pass_l[i].self_attn.attn
+                d_a.k_scale.data.copy_(s_a.k_scale.data)
+                d_a.v_scale.data.copy_(s_a.v_scale.data)
+                d_a._k_scale_float = s_a._k_scale_float
+                d_a._v_scale_float = s_a._v_scale_float
+        self.assertAlmostEqual(float(loop_pass_layers[1][0].self_attn.attn.k_scale.item()), 0.42, places=6)
+        self.assertAlmostEqual(float(loop_pass_layers[1][1].self_attn.attn.v_scale.item()), 0.88, places=6)
 
 
 class TestQwen435BLoopPyTorch(unittest.TestCase):

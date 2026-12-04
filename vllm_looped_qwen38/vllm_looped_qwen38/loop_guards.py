@@ -63,7 +63,11 @@ def detect_outlier_mask_fp32(
 def _is_compiling() -> bool:
     compiler = getattr(torch, "compiler", None)
     fn = getattr(compiler, "is_compiling", None) if compiler is not None else None
-    return bool(fn()) if fn is not None else False
+    if fn is not None and bool(fn()):
+        return True
+    if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
+        return True
+    return False
 
 
 def _boundary_mask_from_offsets(
@@ -73,19 +77,24 @@ def _boundary_mask_from_offsets(
     *,
     name: str,
 ) -> torch.Tensor:
-    """Convert monotonic cumulative sequence offsets in ``0..seqlen`` into a ``[seqlen]`` start mask."""
+    """Convert monotonic cumulative sequence offsets in ``0..seqlen`` into a ``[seqlen]`` start mask.
+
+    Never triggers GPU->CPU ``.item()`` host syncs on CUDA tensors (preserving full
+    ``mode=0`` ``FULL_DECODE_ONLY`` CUDA-Graph capture and zero-stall eager prefill).
+    """
     _require(offsets.ndim == 1 and offsets.numel() >= 1, f"{name} must be a non-empty 1D tensor")
     _require(
         (not offsets.is_floating_point()) and offsets.dtype != torch.bool,
         f"{name} must be an integer tensor, got {offsets.dtype}",
     )
-    cu = offsets.to(device=dev, dtype=torch.int64)
-    if not _is_compiling():
-        out_of_range = bool(((cu < 0) | (cu > seqlen)).any().item())
+    if (not offsets.is_cuda) and (not _is_compiling()):
+        cu_cpu = offsets.to(dtype=torch.int64)
+        out_of_range = bool(((cu_cpu < 0) | (cu_cpu > seqlen)).any().item())
         _require(not out_of_range, f"{name} entries must lie in [0, {seqlen}]")
-        if cu.numel() > 1:
-            non_mono = bool((cu[1:] < cu[:-1]).any().item())
+        if cu_cpu.numel() > 1:
+            non_mono = bool((cu_cpu[1:] < cu_cpu[:-1]).any().item())
             _require(not non_mono, f"{name} must be monotonically non-decreasing")
+    cu = offsets.to(device=dev, dtype=torch.int64)
     if seqlen == 0 or cu.numel() <= 1:
         return torch.zeros(seqlen, dtype=torch.bool, device=dev)
     starts_idx = cu[:-1]

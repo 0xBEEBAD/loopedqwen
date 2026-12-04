@@ -1115,7 +1115,7 @@ def main():
                         was_tr = model.training
                         model.eval()
                         try:
-                            if args.lam_margin > 0.0:
+                            if args.lam_margin > 0.0 and not mb_elided:
                                 h_ao_m = model.forward_control_t1(
                                     anchor, logit_slice=slice(prompt_len - 1, -1), skip_lm_head=True
                                 )

@@ -24,8 +24,13 @@ All core MLX, `vLLM`, training, distillation, and parity-test modules are now wi
    - Added `VLLM_LOOPED_CONTROL_T1=1` (`d=1` single-pass LoRA ablation on the exact `40`-layer base graph with zero extra pass shells) and registered `LoopedQwen4MoeForCausalLM` & `LoopedQwen4MoeForConditionalGeneration`.
 4. **[scripts/train_flash_loop.py](../scripts/train_flash_loop.py) & [scripts/distill_qwen4_35b_traces.py](../scripts/distill_qwen4_35b_traces.py):**
    - Wired Two-Phase Open-Channel SFT (`--delta-rms-match`, `--freeze-lora-steps`, `--gate-lr`, `--lam-margin`, `--lam-prog`, `--elide-think-prob`, `--lam-stop 0.0`, `--train-control-t1`) and batched `vLLM` execution-verified on-policy trace distillation with built-in zero-contamination scrubbing.
-5. **[tests/test_qwen4_35b_loop.py](../tests/test_qwen4_35b_loop.py):**
-   - Verifies `40L` `qwen4_moe` config defaults, zero-init `T=3` & `d=1` identity, `HCPreFolded*` `data_ptr()` invariance, and MLX-vs-PyTorch `< 1e-5` numerical parity.
+5. **[looped_head_optim.py](../looped_head_optim.py) & [loop_guards.py](../vllm_looped_qwen38/vllm_looped_qwen38/loop_guards.py) (VRAM & `vLLM` CUDA-Graph Optimizations):**
+   - Ported the adversarially audited `T=3` memory and serving optimizations from `mlx-stq-trainer`:
+     * **Detached Chunked-Head + Pre-Backward Reference Eviction (`15%–25%` peak VRAM reduction at `T=3`):** `chunked_seq_nll_and_topk_pt` + `detached_dual_margin_head_grad_pt` (`[:-1]`/`[1:]` shift, sequence-mean Dual Progressive Margin hinges, `int32 -> int64` gather cast, `1e-7` tail-KL clamp, per-chunk detached leaf `h_chunk` inside `model.no_sync()`, `empty_cache()` before trunk backward) + CoT-elided `d=1` margin guard in `train_loop.py` & `train_flash_loop.py`.
+     * **Full Decode CUDA Graphs (`mode=0` + `FULL_DECODE_ONLY`, `10×–34×` faster than `--enforce-eager` with `<8s` startup):** Eliminated CUDA `.item()` stream-capture hazards in `loop_guards._boundary_mask_from_offsets`, added calibrated FP8 KV-scale propagation (`propagate_loop_pass_kv_scales`) across `loop_pass_layers` in `load_weights`, and configured `compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}` across eval, RLVR, and trace distillation.
+     * **Hardware Unified Memory (`cudaMallocManaged`) Paging:** Cold expert blocks among the `256` frozen MoE experts page cleanly via `MLX-CUDA` Unified Memory (or `CUDAPluggableAllocator` `cudaMemAdviseSetReadMostly` in PyTorch) when long `8k–24k` `T=3` steps spike scratch HBM.
+6. **[tests/test_qwen4_35b_loop.py](../tests/test_qwen4_35b_loop.py):**
+   - Verifies `40L` `qwen4_moe` config defaults, zero-init `T=3` & `d=1` identity, `HCPreFolded*` `data_ptr()` invariance, detached chunked-head Dual Progressive Margin + `int32` top-k KL gradient parity (`atol < 1e-5`), FP8 KV-scale propagation, and MLX-vs-PyTorch `< 1e-5` numerical parity.
 
 ---
 

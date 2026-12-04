@@ -586,15 +586,25 @@ def run_worker(args: argparse.Namespace) -> None:
         flush=True,
     )
     topo_tag = f"T{1 if args.control_t1 else args.num_passes}_ctrl{int(args.control_t1)}"
+    m_low = args.model.lower()
+    loop_arch = (
+        "LoopedQwen4MoeForCausalLM"
+        if ("qwen4" in m_low and "flash" not in m_low)
+        else ("LoopedQwen4ExpForCausalLM" if "flash" in m_low else "LoopedQwen3_5ForCausalLM")
+    )
     llm = LLM(
         model=args.model,
-        dtype="bfloat16",
+        dtype="auto" if "fp8" in m_low else "bfloat16",
         max_model_len=max_model_len,
         gpu_memory_utilization=0.92,
         max_num_seqs=max_num_seqs,
         enable_prefix_caching=False,
-        compilation_config={"cache_dir": f"/tmp/vllm_eval_compile_{topo_tag}"},
-        hf_overrides={"architectures": ["LoopedQwen3_5ForCausalLM"]},
+        compilation_config={
+            "mode": 0,
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "cache_dir": f"/tmp/vllm_eval_compile_{topo_tag}",
+        },
+        hf_overrides={"architectures": [loop_arch]},
         worker_extension_cls="vllm_looped_qwen38.worker_ext.LoopedWorkerExtension",
         additional_config={"gdn_prefill_backend": "triton"},
     )

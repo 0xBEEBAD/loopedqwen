@@ -397,22 +397,32 @@ from vllm.plugins import load_general_plugins
 
 in_path, out_path, T_str, use_override = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4] == "1"
 load_general_plugins()
-assert "LoopedQwen3_5ForCausalLM" in ModelRegistry.get_supported_archs()
 data = json.loads(open(in_path).read())
+m_low = data["model"].lower()
+loop_arch = (
+    "LoopedQwen4MoeForCausalLM"
+    if ("qwen4" in m_low and "flash" not in m_low)
+    else ("LoopedQwen4ExpForCausalLM" if "flash" in m_low else "LoopedQwen3_5ForCausalLM")
+)
+assert loop_arch in ModelRegistry.get_supported_archs()
 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
 max_num_seqs = 64 if vram_gb >= 110 else (36 if vram_gb >= 90 else 24)
 kw = dict(
     model=data["model"],
-    dtype="bfloat16",
+    dtype="auto" if "fp8" in m_low else "bfloat16",
     max_model_len=6144,
     gpu_memory_utilization=0.93,
     max_num_seqs=max_num_seqs,
     enable_prefix_caching=True,
-    compilation_config={"cache_dir": os.environ["VLLM_TORCH_COMPILE_CACHE_DIR"]},
+    compilation_config={
+        "mode": 0,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "cache_dir": os.environ["VLLM_TORCH_COMPILE_CACHE_DIR"],
+    },
     additional_config={"gdn_prefill_backend": "triton"},
 )
 if use_override:
-    kw["hf_overrides"] = {"architectures": ["LoopedQwen3_5ForCausalLM"]}
+    kw["hf_overrides"] = {"architectures": [loop_arch]}
 llm = LLM(**kw)
 sps = [SamplingParams(**d) for d in data["sp"]]
 outs = llm.generate(data["prompts"], sps)

@@ -490,6 +490,94 @@ def _share_layer_base_modules(dst_layer: Qwen3_5DecoderLayer, src_layer: Qwen3_5
         dst_sa.rotary_emb = src_sa.rotary_emb
 
 
+_KV_SCALE_ATTRS: Tuple[str, ...] = (
+    "k_scale",
+    "v_scale",
+    "q_scale",
+    "_k_scale",
+    "_v_scale",
+    "_q_scale",
+    "_k_scale_float",
+    "_v_scale_float",
+    "_q_scale_float",
+)
+
+
+@torch.no_grad()
+def propagate_loop_pass_kv_scales(
+    base_layers: Sequence[nn.Module] | nn.ModuleList,
+    loop_pass_layers: Sequence[nn.Module] | nn.ModuleList,
+    core_start: int,
+    core_end: int,
+) -> int:
+    """Copy calibrated FP8 KV-cache scales (`k_scale`/`v_scale`/`_k_scale`/`_v_scale`)
+    from Pass 0's attention submodules onto every extra-pass `Attention` submodule
+    before `process_weights_after_loading()` runs.
+    """
+    n_copied = 0
+    for pass_layers in loop_pass_layers:
+        for i in range(core_end - core_start):
+            src_layer = base_layers[core_start + i]
+            dst_layer = pass_layers[i]
+            src_sa = getattr(src_layer, "self_attn", None)
+            dst_sa = getattr(dst_layer, "self_attn", None)
+            if src_sa is None or dst_sa is None:
+                continue
+            pairs = [(src_sa, dst_sa)]
+            src_attn = getattr(src_sa, "attn", None)
+            dst_attn = getattr(dst_sa, "attn", None)
+            if src_attn is not None and dst_attn is not None:
+                pairs.append((src_attn, dst_attn))
+            src_idx = getattr(src_sa, "indexer", None)
+            dst_idx = getattr(dst_sa, "indexer", None)
+            if src_idx is not None and dst_idx is not None:
+                pairs.append((src_idx, dst_idx))
+            for s_obj, d_obj in pairs:
+                for attr in _KV_SCALE_ATTRS:
+                    if not (hasattr(s_obj, attr) and hasattr(d_obj, attr)):
+                        continue
+                    s_val = getattr(s_obj, attr)
+                    d_val = getattr(d_obj, attr)
+                    if isinstance(s_val, torch.Tensor) and isinstance(d_val, torch.Tensor):
+                        if s_val.shape == d_val.shape and not s_val.is_meta and not d_val.is_meta:
+                            d_val.copy_(s_val.to(device=d_val.device, dtype=d_val.dtype))
+                            n_copied += 1
+                    elif isinstance(s_val, (int, float)) and s_val is not None:
+                        setattr(d_obj, attr, s_val)
+                        n_copied += 1
+    return n_copied
+
+
+def check_vllm_loop_compilation_config(vllm_config: Any, model_name: str) -> None:
+    """Validate vLLM compilation/CUDAGraph settings (`mode=0` + `FULL_DECODE_ONLY` recommended).
+
+    When `VLLM_LOOPED_STRICT_CUDAGRAPH=1` is set (matching `dsv41_loop`), fails fast in `<1s`
+    before weight loading if TorchDynamo (`mode != 0`) is left active without `enforce_eager`.
+    """
+    enforce_eager = bool(getattr(getattr(vllm_config, "model_config", None), "enforce_eager", False))
+    if enforce_eager:
+        return
+    comp_cfg = getattr(vllm_config, "compilation_config", None)
+    if comp_cfg is None:
+        return
+    comp_mode = getattr(comp_cfg, "mode", getattr(comp_cfg, "level", 0))
+    try:
+        comp_mode_int = int(comp_mode)
+    except (TypeError, ValueError):
+        comp_mode_int = 0
+    cg_mode = str(getattr(comp_cfg, "cudagraph_mode", "NONE")).split(".")[-1].upper()
+    strict = os.environ.get("VLLM_LOOPED_STRICT_CUDAGRAPH", "0").strip().lower() in ("1", "true", "yes")
+    if comp_mode_int != 0 or cg_mode not in ("NONE", "0", "FULL_DECODE_ONLY", "FULL", "PIECEWISE", "FULL_AND_PIECEWISE"):
+        msg = (
+            f"{model_name}: for fastest startup and full decode CUDA graphs across T passes, launch with "
+            f"--compilation-config '{{\"mode\":0,\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}}' "
+            f"(got mode={comp_mode!r}, cudagraph_mode={cg_mode!r})."
+        )
+        if strict and (comp_mode_int != 0 or cg_mode not in ("NONE", "0", "FULL_DECODE_ONLY", "FULL")):
+            raise RuntimeError(msg)
+        logger.info("%s", msg)
+
+
 def validate_loop_cd_buffers(
     model: nn.Module,
     dev: torch.device,
@@ -702,6 +790,7 @@ def _attach_layer_loras(
 )
 class LoopedQwen3_5Model(Qwen3_5Model):
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
+        check_vllm_loop_compilation_config(vllm_config, "LoopedQwen3_5Model")
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         if get_tensor_model_parallel_world_size() != 1:
             raise ValueError("LoopedQwen3_5Model currently requires tensor_parallel_size == 1")
@@ -1164,16 +1253,25 @@ class LoopedQwen3_5ForCausalLM(Qwen3_5ForCausalLMBase):
         self.make_empty_intermediate_tensors = self.model.make_empty_intermediate_tensors
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+        import re
+
         loader = AutoWeightsLoader(self)
         loaded = loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
+        propagate_loop_pass_kv_scales(
+            self.model.layers,
+            self.model.loop_pass_layers,
+            self.model.loop_cfg.core_start,
+            self.model.loop_cfg.core_end,
+        )
         self.model.load_loop_adapters()
         # Wrapping coda / loop projections in `SlicedLoRALinear` shifts their parameter
         # qualnames from `...proj.weight` to `...proj.base.weight`; register the shifted
-        # qualnames in `loaded` so `DefaultModelLoader.track_weights_loading` verifies cleanly.
+        # qualnames (and propagated loop_pass KV scales) in `loaded` so `track_weights_loading` verifies cleanly.
         for name, _ in self.named_parameters():
-            if name not in loaded and ".base." in name:
-                orig_name = name.replace(".base.", ".")
-                if orig_name in loaded:
+            if name not in loaded:
+                cand = name.replace(".base.", ".")
+                cand = re.sub(r"\.loop_pass_[a-z]+\.layers\.", ".layers.", cand)
+                if cand in loaded:
                     loaded.add(name)
         return loaded
 

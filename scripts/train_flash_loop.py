@@ -634,7 +634,7 @@ def main():
                         if was_tr:
                             super(LoopedQwen38Flash, model).train(False)
                         try:
-                            if args.lam_margin > 0.0:
+                            if args.lam_margin > 0.0 and not mb_elided:
                                 h_ao_m = model.forward_control_t1(
                                     anchor, logit_slice=slice(prompt_len - 1, -1), skip_lm_head=True
                                 )
@@ -660,6 +660,7 @@ def main():
                         finally:
                             if was_tr:
                                 super(LoopedQwen38Flash, model).train(True)
+                mx.clear_cache()
 
                 for attempt in range(4):
                     try:

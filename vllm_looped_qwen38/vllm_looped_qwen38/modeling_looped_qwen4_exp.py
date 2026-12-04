@@ -55,6 +55,8 @@ from .modeling_looped_qwen3_5 import (
     LoopedRuntimeConfig,
     _effective_max_slot,
     _resolve_forward_context_query_start_loc,
+    check_vllm_loop_compilation_config,
+    propagate_loop_pass_kv_scales,
     refresh_loop_cfg_from_ckpt_json,
     resolve_adapter_checkpoint,
     resolve_loop_config,
@@ -423,6 +425,7 @@ def _build_qwen4_loop_classes(
     )
     class _LoopedQwen4Model(BaseModelCls):
         def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
+            check_vllm_loop_compilation_config(vllm_config, model_cls_name)
             super().__init__(vllm_config=vllm_config, prefix=prefix)
             if get_tensor_model_parallel_world_size() != 1:
                 raise ValueError(f"{model_cls_name} currently requires tensor_parallel_size == 1")
@@ -951,13 +954,22 @@ def _build_qwen4_loop_classes(
             )
 
         def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+            import re
+
             loader = AutoWeightsLoader(self)
             loaded = loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
+            propagate_loop_pass_kv_scales(
+                self.model.layers,
+                self.model.loop_pass_layers,
+                self.model.loop_cfg.core_start,
+                self.model.loop_cfg.core_end,
+            )
             self.model.load_loop_adapters()
             for name, _ in self.named_parameters():
-                if name not in loaded and ".base." in name:
-                    orig_name = name.replace(".base.", ".")
-                    if orig_name in loaded:
+                if name not in loaded:
+                    cand = name.replace(".base.", ".")
+                    cand = re.sub(r"\.loop_pass_[a-z]+\.layers\.", ".layers.", cand)
+                    if cand in loaded:
                         loaded.add(name)
             return loaded
 
