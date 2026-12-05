@@ -117,6 +117,7 @@ def main() -> None:
     ap.add_argument("--wait-for-hf-ckpt", action="store_true", help="Run stock_t1 immediately (if requested), then poll HF for stage2_sft checkpoint before remaining arms")
     ap.add_argument("--upgrade-live-pod", default="", help="host:port of live training pod to hot-upgrade with fla-core + 240-step SFT + w3 shard")
     ap.add_argument("--patch-eval-only", default="", help="host:port of live training pod: update vLLM plugin & eval harness in-place WITHOUT touching running SFT")
+    ap.add_argument("--sync-local-only", action="store_true", help="Pull latest stage2_sft, hibana_sidecars, & incremental eval_6arm summaries from HF to local-out and exit")
     ap.add_argument("--relaunch-clean", action="store_true", help="Terminate any stray pod with the exact same --pod-name (never train/loop-v4) before creating new pod")
     ap.add_argument("--pod-name", default="loopedqwen4-35b-train")
     ap.add_argument("--only-arms", default="v41_t2,v41_t2_cd020,v41_t3,v41_t3_cd015,v41_d1_lora,stock_t1")
@@ -131,6 +132,23 @@ def main() -> None:
 
     local_out = ROOT / args.local_out
     local_out.mkdir(parents=True, exist_ok=True)
+
+    if args.sync_local_only:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            repo_id=args.hf_staging_repo,
+            allow_patterns=[
+                f"{args.hf_out_prefix}/runs/eval_6arm/*.summary.json",
+                f"{args.hf_out_prefix}/runs/eval_6arm/*.jsonl",
+                f"{args.hf_out_prefix}/runs/stage2_sft/metrics.jsonl",
+                f"{args.hf_out_prefix}/runs/stage2_sft/*.json",
+                f"{args.hf_out_prefix}/runs/hibana_sidecars/**",
+            ],
+            local_dir=str(local_out),
+        )
+        print(f"[sync-local-only] Pulled latest {args.hf_out_prefix} summaries into {local_out}", flush=True)
+        return
 
     if args.relaunch_clean:
         assert "eval" in args.pod_name and "loop-v4" not in args.pod_name, f"Refusing --relaunch-clean on {args.pod_name}"
